@@ -885,30 +885,39 @@ func TestH2cFlags_ParseAndToOptions(t *testing.T) {
 	}
 }
 
-func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
+func TestH2H3BackendFlags_ParseAndToOptions(t *testing.T) {
 	for _, tt := range []struct {
-		name          string
-		args          []string
-		wantEnabled   bool
-		wantLogNonNil bool
+		name           string
+		args           []string
+		wantH2CBackend bool
+		wantH2Backend  bool
+		wantH3Backend  bool
 	}{
 		{
-			name:          "defaults are false",
-			args:          []string{"skipper"},
-			wantEnabled:   false,
-			wantLogNonNil: false,
+			name: "defaults are false",
+			args: []string{"skipper"},
 		},
 		{
-			name:          "normalize-path enabled without log",
-			args:          []string{"skipper", "-normalize-path"},
-			wantEnabled:   true,
-			wantLogNonNil: false,
+			name:           "enable-h2c-backend only",
+			args:           []string{"skipper", "-enable-h2c-backend"},
+			wantH2CBackend: true,
 		},
 		{
-			name:          "normalize-path and normalize-path-log enabled",
-			args:          []string{"skipper", "-normalize-path", "-normalize-path-log"},
-			wantEnabled:   true,
-			wantLogNonNil: true,
+			name:          "enable-h2-backend only",
+			args:          []string{"skipper", "-enable-h2-backend"},
+			wantH2Backend: true,
+		},
+		{
+			name:          "enable-h3-backend only",
+			args:          []string{"skipper", "-enable-h3-backend"},
+			wantH3Backend: true,
+		},
+		{
+			name:           "all backend protocols enabled",
+			args:           []string{"skipper", "-enable-h2c-backend", "-enable-h2-backend", "-enable-h3-backend"},
+			wantH2CBackend: true,
+			wantH2Backend:  true,
+			wantH3Backend:  true,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -917,16 +926,25 @@ func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
 				t.Fatalf("ParseArgs failed: %v", err)
 			}
 
-			if cfg.PathPatch.Enabled != tt.wantEnabled {
-				t.Errorf("PathPatch.Enabled: got %v, want %v", cfg.PathPatch.Enabled, tt.wantEnabled)
+			if cfg.EnableH2CBackend != tt.wantH2CBackend {
+				t.Errorf("EnableH2CBackend: got %v, want %v", cfg.EnableH2CBackend, tt.wantH2CBackend)
 			}
-			if (cfg.PathPatch.Log != nil) != tt.wantLogNonNil {
-				t.Errorf("PathPatch.Log != nil: got %v, want %v", cfg.PathPatch.Log != nil, tt.wantLogNonNil)
+			if cfg.EnableH2Backend != tt.wantH2Backend {
+				t.Errorf("EnableH2Backend: got %v, want %v", cfg.EnableH2Backend, tt.wantH2Backend)
+			}
+			if cfg.EnableH3Backend != tt.wantH3Backend {
+				t.Errorf("EnableH3Backend: got %v, want %v", cfg.EnableH3Backend, tt.wantH3Backend)
 			}
 
 			opts := cfg.ToOptions()
-			if tt.wantEnabled && opts.CustomHttpHandlerWrap == nil {
-				t.Error("expected CustomHttpHandlerWrap to be set when normalize-path is enabled")
+			if opts.EnableH2CBackend != tt.wantH2CBackend {
+				t.Errorf("ToOptions EnableH2CBackend: got %v, want %v", opts.EnableH2CBackend, tt.wantH2CBackend)
+			}
+			if opts.EnableH2Backend != tt.wantH2Backend {
+				t.Errorf("ToOptions EnableH2Backend: got %v, want %v", opts.EnableH2Backend, tt.wantH2Backend)
+			}
+			if opts.EnableH3Backend != tt.wantH3Backend {
+				t.Errorf("ToOptions EnableH3Backend: got %v, want %v", opts.EnableH3Backend, tt.wantH3Backend)
 			}
 		})
 	}
