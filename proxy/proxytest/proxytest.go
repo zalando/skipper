@@ -47,11 +47,12 @@ func (c *TestClient) Do(req *http.Request) (*http.Response, error) {
 }
 
 type Config struct {
-	RoutingOptions routing.Options
-	ProxyParams    proxy.Params
-	Routes         []*eskip.Route
-	Certificates   []tls.Certificate
-	WaitTime       time.Duration // Optional wait time, defaults to 3s if zero
+	RoutingOptions        routing.Options
+	ProxyParams           proxy.Params
+	Routes                []*eskip.Route
+	Certificates          []tls.Certificate
+	WaitTime              time.Duration // Optional wait time, defaults to 3s if zero
+	CustomHttpHandlerWrap func(http.Handler) http.Handler
 }
 
 func WithParamsAndRoutingOptionsAndWait(fr filters.Registry, proxyParams proxy.Params, o routing.Options, wait time.Duration, routes ...*eskip.Route) *TestProxy {
@@ -113,14 +114,18 @@ func (c Config) CreateUnstarted() *TestProxy {
 	c.ProxyParams.EndpointRegistry = endpointRegistry
 
 	pr := proxy.WithParams(c.ProxyParams)
+	var handler http.Handler = pr
+	if c.CustomHttpHandlerWrap != nil {
+		handler = c.CustomHttpHandlerWrap(handler)
+	}
 
 	var tsp *httptest.Server
 
 	if len(c.Certificates) > 0 {
-		tsp = httptest.NewUnstartedServer(pr)
+		tsp = httptest.NewUnstartedServer(handler)
 		tsp.TLS = &tls.Config{Certificates: c.Certificates}
 	} else {
-		tsp = httptest.NewUnstartedServer(pr)
+		tsp = httptest.NewUnstartedServer(handler)
 	}
 
 	if err := tl.WaitFor("route settings applied", waitTime); err != nil {

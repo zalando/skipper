@@ -30,6 +30,10 @@ The process of finding the best route for a request: path tree lookup (only `Pat
 Replacing the active routing tree with a newly built one without blocking in-flight requests.
 _Avoid_: hot reload, live update
 
+**Path Normalization**:
+Canonicalizing incoming request URL paths before route matching by stripping semicolon parameters from dot and dotdot segments and collapsing relative segments and duplicate slashes.
+_Avoid_: path sanitization, path cleaning
+
 ## Backends
 
 **Backend**:
