@@ -408,6 +408,11 @@ func (f *cacheFilter) updateLRUBytesGauge(ctx filters.FilterContext) {
 // revalidation. On a miss it stores the computed key in the state bag so
 // Response() can populate the cache.
 func (f *cacheFilter) Request(ctx filters.FilterContext) {
+	behavior := behaviorFor(ctx.Request().Method)
+	if behavior == methodBypass {
+		return
+	}
+
 	// Key is built from the already-filtered request: mutations by earlier filters
 	// (e.g. header stripping by auth) are intentionally reflected in the cache key.
 	baseKey := cacheKey(ctx.RouteId(), ctx.Request(), f.keyHeaders)
@@ -421,8 +426,8 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	ctx.StateBag()[stateBagBaseKey] = baseKey
 	ctx.StateBag()[stateBagRequestTime] = time.Now()
 
-	// Unsafe methods skip the cache lookup; Response() will invalidate using the key above.
-	if isUnsafeMethod(ctx.Request().Method) {
+	// Invalidating methods skip the cache lookup; Response() will invalidate using the key above.
+	if behavior == methodInvalidate {
 		return
 	}
 
@@ -493,7 +498,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		}
 		f.updateLRUBytesGauge(ctx)
 		method := ctx.Request().Method
-		if isCacheableMethod(method) && evaluateConditionals(ctx.Request(), entry) {
+		if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
 			notModified := &http.Response{
 				StatusCode: http.StatusNotModified,
 				Header:     rsp.Header.Clone(),
@@ -537,7 +542,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	}
 	f.updateLRUBytesGauge(ctx)
 	method := ctx.Request().Method
-	if isCacheableMethod(method) && evaluateConditionals(ctx.Request(), entry) {
+	if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
 		notModified := &http.Response{
 			StatusCode: http.StatusNotModified,
 			Header:     rsp.Header.Clone(),
@@ -565,6 +570,11 @@ type coalesceResult struct {
 // that isn't the one who fetched it - a coalesce follower, or
 // background revalidation triggered by someone else's request
 func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header http.Header, d cacheDirectives) (ttl time.Duration, store bool) {
+	// Only a GET fetch carries the full representation for this key; a HEAD
+	// response is body-less and must never replace or seed the GET entry.
+	if req.Method != http.MethodGet {
+		return 0, false
+	}
 	// RFC mode only: no-store and private are semantic blockers (RFC 9111 §5.2.2).
 	if f.rfcMode && (d.noStore || d.private) {
 		return 0, false
@@ -590,6 +600,12 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 // Stale-if-error (RFC 5861 §4) is also applied here: a pre-fetch snapshot of any
 // eligible stored entry is served on 5xx instead of propagating the error.
 func (f *cacheFilter) coalesce(ctx filters.FilterContext, key string) {
+	// A HEAD miss is forwarded by the proxy as-is: its body-less response can
+	// neither be stored nor shared with a GET waiter on the same key.
+	if ctx.Request().Method == http.MethodHead {
+		return
+	}
+
 	req := ctx.Request().Clone(context.Background())
 
 	waitStart := time.Now()
@@ -782,7 +798,7 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 
 	// RFC 9111 §4.4: invalidate cached entry on successful unsafe method.
 	// Also invalidate same-origin Location/Content-Location URIs.
-	if isUnsafeMethod(ctx.Request().Method) && rsp.StatusCode < 400 {
+	if behaviorFor(ctx.Request().Method) == methodInvalidate && rsp.StatusCode < 400 {
 		if err := f.storage.Delete(ctx.Request().Context(), key); err != nil {
 			log.WithError(err).Warn("cache: Delete failed (unsafe method invalidation)")
 		}
@@ -1336,17 +1352,24 @@ func capTTLByExpires(ttl time.Duration, header http.Header, d cacheDirectives) t
 	return ttl
 }
 
-// isCacheableMethod reports whether method may be served from cache per RFC 9111.
-func isCacheableMethod(method string) bool {
-	return method == http.MethodGet || method == http.MethodHead
-}
+type methodBehavior int
 
-func isUnsafeMethod(method string) bool {
+const (
+	methodBypass methodBehavior = iota
+	methodCacheable
+	methodInvalidate
+)
+
+// behaviorFor classifies method per RFC 9111 §3 (only GET and HEAD are
+// cacheable) and §4.4 (unsafe methods invalidate the cached entry).
+func behaviorFor(method string) methodBehavior {
 	switch method {
+	case http.MethodGet, http.MethodHead:
+		return methodCacheable
 	case http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodPatch:
-		return true
+		return methodInvalidate
 	}
-	return false
+	return methodBypass
 }
 
 // headBodyOmitted returns rsp with an empty body when method is HEAD.
