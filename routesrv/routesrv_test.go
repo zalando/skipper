@@ -1701,27 +1701,28 @@ func TestZoneAwareRoutingBackendImbalanceDoesNotCloseGate(t *testing.T) {
 		"route with <3 endpoints/zone must still carry all its own endpoints even though ingress controller is balanced")
 }
 
-// TestZoneAwareRoutingUsesConfiguredDataPlaneLabelSelector verifies that
-// KubernetesDataPlaneLabelSelector flows through skipper.Options ->
-// kubernetes.Options -> newClusterClient and is actually used to find the
-// data-plane Service's EndpointSlice, instead of silently falling back to
-// the application=skipper-ingress,component=ingress default.
-func TestZoneAwareRoutingUsesConfiguredDataPlaneLabelSelector(t *testing.T) {
+// TestZoneAwareRoutingUsesConfiguredDataPlaneServiceNamespaceAndName verifies
+// that KubernetesDataPlaneServiceNamespace/KubernetesDataPlaneServiceName
+// flow through skipper.Options -> kubernetes.Options -> newClusterClient and
+// are actually used to find the data-plane Service's EndpointSlice, instead
+// of silently falling back to the kube-system/skipper-ingress default.
+func TestZoneAwareRoutingUsesConfiguredDataPlaneServiceNamespaceAndName(t *testing.T) {
 	defer tl.Reset()
 
 	ks, _ := newKubeServer(t,
 		loadKubeYAML(t, "testdata/zone-aware-traffic/all-zones-3-addr.yaml"),
-		loadKubeYAML(t, "testdata/zone-aware-traffic/custom-selector-ingress-balanced.yaml"),
+		loadKubeYAML(t, "testdata/zone-aware-traffic/custom-ingress-controller-balanced.yaml"),
 	)
 	ks.Start()
 	defer ks.Close()
 
 	rs := newRouteServerWithOptions(t, skipper.Options{
-		SourcePollTimeout:                pollInterval,
-		Kubernetes:                       true,
-		KubernetesURL:                    ks.URL,
-		KubernetesEnableEndpointslices:   true,
-		KubernetesDataPlaneLabelSelector: map[string]string{"team": "platform", "role": "data-plane"},
+		SourcePollTimeout:                   pollInterval,
+		Kubernetes:                          true,
+		KubernetesURL:                       ks.URL,
+		KubernetesEnableEndpointslices:      true,
+		KubernetesDataPlaneServiceNamespace: "custom-ns",
+		KubernetesDataPlaneServiceName:      "my-custom-ingress",
 	})
 	rs.StartUpdates()
 	defer rs.StopUpdates()
@@ -1732,7 +1733,7 @@ func TestZoneAwareRoutingUsesConfiguredDataPlaneLabelSelector(t *testing.T) {
 	zone := getZoneAwareRoutes(rs, "eu-central-1a")
 	require.Equal(t, http.StatusOK, zone.Code)
 	assert.NotEqual(t, global.Body.String(), zone.Body.String(),
-		"configured label selector must be used to find the data-plane endpointslice")
+		"configured namespace/name must be used to find the data-plane endpointslice")
 }
 
 // TestZoneAwareRoutingUsesConfiguredMaxZoneSkew verifies that

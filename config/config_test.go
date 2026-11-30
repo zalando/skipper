@@ -203,6 +203,8 @@ func defaultConfig(with func(*Config)) *Config {
 		MtlsAuthnAppendCA:                       false,
 		MtlsAuthnCaFile:                         "",
 		MtlsAuthnCA:                             x509.NewCertPool(),
+		KubernetesDataPlaneServiceNamespace:     kubernetes.DefaultDataPlaneServiceNamespace,
+		KubernetesDataPlaneServiceName:          kubernetes.DefaultDataPlaneServiceName,
 		KubernetesZoneMaxSkew:                   kubernetes.DefaultMaxZoneSkew,
 	}
 	with(cfg)

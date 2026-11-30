@@ -382,12 +382,17 @@ type Options struct {
 	// KubernetesTopologyZone if set to non empty string it is used to filter endpointslice endpoints by this value.
 	KubernetesTopologyZone string
 
-	// KubernetesDataPlaneLabelSelector selects the Service(s) considered part
-	// of the data plane whose combined endpoint zone distribution is checked
-	// to decide whether zone-aware routing is enabled. Defaults to
-	// kubernetes.DefaultDataPlaneLabelSelector
-	// ({"application": "skipper-ingress", "component": "ingress"}) when nil.
-	KubernetesDataPlaneLabelSelector map[string]string
+	// KubernetesDataPlaneServiceNamespace is the namespace of the data plane
+	// service used for zone distribution checks to decide whether zone-aware
+	// routing is enabled. Defaults to kubernetes.DefaultDataPlaneServiceNamespace
+	// ("kube-system") when empty.
+	KubernetesDataPlaneServiceNamespace string
+
+	// KubernetesDataPlaneServiceName is the service name of the data plane
+	// used for zone distribution checks to decide whether zone-aware routing
+	// is enabled. Defaults to kubernetes.DefaultDataPlaneServiceName
+	// ("skipper-ingress") when empty.
+	KubernetesDataPlaneServiceName string
 
 	// KubernetesZoneMaxSkew is the maximum permitted difference between the endpoint count in any
 	// zone and the global minimum across all zones for the ingress controller, following Kubernetes
@@ -1297,7 +1302,8 @@ func (o *Options) KubernetesDataClientOptions() kubernetes.Options {
 		DefaultLoadBalancerAlgorithm:                   o.KubernetesDefaultLoadBalancerAlgorithm,
 		ForwardBackendURL:                              o.ForwardBackendURL,
 		TopologyZone:                                   o.KubernetesTopologyZone,
-		DataPlaneLabelSelector:                         o.KubernetesDataPlaneLabelSelector,
+		DataPlaneServiceNamespace:                      o.KubernetesDataPlaneServiceNamespace,
+		DataPlaneServiceName:                           o.KubernetesDataPlaneServiceName,
 		MaxZoneSkew:                                    &o.KubernetesZoneMaxSkew,
 		IngressStatusFromService:                       o.KubernetesStatusFromService,
 		KubernetesApplicationAnnotationLabelKey:        o.KubernetesApplicationAnnotationLabelKey,
