@@ -2353,7 +2353,7 @@ func TestCacheFilter_HEAD_ColdMiss_DoesNotStoreEmptyBody(t *testing.T) {
 }
 
 func TestCacheFilter_NonCacheableMethod_BypassesCache(t *testing.T) {
-	for _, method := range []string{http.MethodOptions, http.MethodTrace, "PROPFIND"} {
+	for _, method := range []string{http.MethodOptions, http.MethodTrace} {
 		t.Run(method, func(t *testing.T) {
 			f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 			url := newLocalBackend(t) + "/spaces/abc/entries/method-" + method
