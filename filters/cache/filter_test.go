@@ -1237,6 +1237,7 @@ func TestCacheFilter_Revalidation_DirectDispatchToBackend(t *testing.T) {
 
 		req, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
 		req.Host = "shop.example" // as a real inbound request would carry the client-facing Host
+		req.Header.Set("Connection", "close")
 
 		newStaleCtx := func() *filtertest.Context {
 			return &filtertest.Context{
@@ -1255,11 +1256,12 @@ func TestCacheFilter_Revalidation_DirectDispatchToBackend(t *testing.T) {
 
 		time.Sleep(2 * time.Millisecond)
 
-		var revalidatedScheme, revalidatedURLHost, revalidatedWireHost, revalidateHeaderValue string
+		var revalidatedScheme, revalidatedURLHost, revalidatedWireHost, revalidateHeaderValue, revalidatedConnection string
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			revalidatedScheme, revalidatedURLHost = req.URL.Scheme, req.URL.Host
 			revalidatedWireHost = req.Host
 			revalidateHeaderValue = req.Header.Get(revalidateHeader)
+			revalidatedConnection = req.Header.Get("Connection")
 			return upstreamResponseCC(http.StatusOK, `{"data":"v2"}`, "public, max-age=300"), nil
 		}
 
@@ -1269,6 +1271,9 @@ func TestCacheFilter_Revalidation_DirectDispatchToBackend(t *testing.T) {
 
 		if !ctx2.FServed {
 			t.Fatal("expected stale entry to be served")
+		}
+		if revalidatedConnection != "" {
+			t.Fatalf("direct-dispatch revalidation forwarded hop-by-hop Connection %q", revalidatedConnection)
 		}
 		if revalidatedScheme != "https" || revalidatedURLHost != "origin.example" {
 			t.Fatalf("revalidation request went to %s://%s, want https://origin.example (ctx.BackendUrl(), not the listener)", revalidatedScheme, revalidatedURLHost)
