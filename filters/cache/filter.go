@@ -1355,9 +1355,9 @@ func capTTLByExpires(ttl time.Duration, header http.Header, d cacheDirectives) t
 type methodBehavior int
 
 const (
-	methodBypass     methodBehavior = iota // passes through untouched
-	methodCacheable                        // GET, HEAD: lookup and store
-	methodInvalidate                       // PUT, POST, DELETE, PATCH: no lookup, invalidate on success
+	methodBypass methodBehavior = iota
+	methodCacheable
+	methodInvalidate
 )
 
 // behaviorFor classifies method per RFC 9111 §3 (only GET and HEAD are
