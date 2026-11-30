@@ -408,9 +408,8 @@ func (f *cacheFilter) updateLRUBytesGauge(ctx filters.FilterContext) {
 // revalidation. On a miss it stores the computed key in the state bag so
 // Response() can populate the cache.
 func (f *cacheFilter) Request(ctx filters.FilterContext) {
-	// RFC 9111 §3: only GET and HEAD are understood as cacheable. Other methods
-	// bypass the cache entirely; unsafe ones still invalidate in Response().
-	if m := ctx.Request().Method; !isCacheableMethod(m) && !isUnsafeMethod(m) {
+	behavior := behaviorFor(ctx.Request().Method)
+	if behavior == methodBypass {
 		return
 	}
 
@@ -427,8 +426,8 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	ctx.StateBag()[stateBagBaseKey] = baseKey
 	ctx.StateBag()[stateBagRequestTime] = time.Now()
 
-	// Unsafe methods skip the cache lookup; Response() will invalidate using the key above.
-	if isUnsafeMethod(ctx.Request().Method) {
+	// Invalidating methods skip the cache lookup; Response() will invalidate using the key above.
+	if behavior == methodInvalidate {
 		return
 	}
 
@@ -499,7 +498,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		}
 		f.updateLRUBytesGauge(ctx)
 		method := ctx.Request().Method
-		if isCacheableMethod(method) && evaluateConditionals(ctx.Request(), entry) {
+		if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
 			notModified := &http.Response{
 				StatusCode: http.StatusNotModified,
 				Header:     rsp.Header.Clone(),
@@ -543,7 +542,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	}
 	f.updateLRUBytesGauge(ctx)
 	method := ctx.Request().Method
-	if isCacheableMethod(method) && evaluateConditionals(ctx.Request(), entry) {
+	if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
 		notModified := &http.Response{
 			StatusCode: http.StatusNotModified,
 			Header:     rsp.Header.Clone(),
@@ -799,7 +798,7 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 
 	// RFC 9111 §4.4: invalidate cached entry on successful unsafe method.
 	// Also invalidate same-origin Location/Content-Location URIs.
-	if isUnsafeMethod(ctx.Request().Method) && rsp.StatusCode < 400 {
+	if behaviorFor(ctx.Request().Method) == methodInvalidate && rsp.StatusCode < 400 {
 		if err := f.storage.Delete(ctx.Request().Context(), key); err != nil {
 			log.WithError(err).Warn("cache: Delete failed (unsafe method invalidation)")
 		}
@@ -1353,17 +1352,24 @@ func capTTLByExpires(ttl time.Duration, header http.Header, d cacheDirectives) t
 	return ttl
 }
 
-// isCacheableMethod reports whether method may be served from cache per RFC 9111.
-func isCacheableMethod(method string) bool {
-	return method == http.MethodGet || method == http.MethodHead
-}
+type methodBehavior int
 
-func isUnsafeMethod(method string) bool {
+const (
+	methodBypass     methodBehavior = iota // passes through untouched
+	methodCacheable                        // GET, HEAD: lookup and store
+	methodInvalidate                       // PUT, POST, DELETE, PATCH: no lookup, invalidate on success
+)
+
+// behaviorFor classifies method per RFC 9111 §3 (only GET and HEAD are
+// cacheable) and §4.4 (unsafe methods invalidate the cached entry).
+func behaviorFor(method string) methodBehavior {
 	switch method {
+	case http.MethodGet, http.MethodHead:
+		return methodCacheable
 	case http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodPatch:
-		return true
+		return methodInvalidate
 	}
-	return false
+	return methodBypass
 }
 
 // headBodyOmitted returns rsp with an empty body when method is HEAD.
