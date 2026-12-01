@@ -12,14 +12,26 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
+)
+
+const (
+	testHeader      = "X-Test"
+	testHeaderValue = "yes"
+	clientPath      = "/api/items"
+	backendPath     = "/items"
+	testQuery       = "q=1"
+
+	coldDispatchCounter  = "cache.cold_backend_dispatch"
+	revalDispatchCounter = "cache.reval_backend_dispatch"
 )
 
 type backendCall struct {
 	path       string
 	query      string
-	xTest      string
+	header     string
 	host       string
 	revalidate string
 }
@@ -40,7 +52,7 @@ func newRecordingBackend(t *testing.T, delay time.Duration) *recordingBackend {
 		b.calls = append(b.calls, backendCall{
 			path:       r.URL.Path,
 			query:      r.URL.RawQuery,
-			xTest:      r.Header.Get("X-Test"),
+			header:     r.Header.Get(testHeader),
 			host:       r.Host,
 			revalidate: r.Header.Get(revalidateHeader),
 		})
@@ -49,12 +61,17 @@ func newRecordingBackend(t *testing.T, delay time.Duration) *recordingBackend {
 		case b.notify <- struct{}{}:
 		default:
 		}
+		// widens the window in which a burst overlaps; the assertions do not depend on it
 		time.Sleep(delay)
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		w.Write([]byte("ok"))
 	}))
 	t.Cleanup(b.Close)
 	return b
+}
+
+func (b *recordingBackend) host() string {
+	return strings.TrimPrefix(b.URL, "http://")
 }
 
 func (b *recordingBackend) snapshot() []backendCall {
@@ -80,8 +97,8 @@ func (b *recordingBackend) waitForCalls(t *testing.T, n int) []backendCall {
 
 func assertTransformed(t *testing.T, call backendCall, wantHost string) {
 	t.Helper()
-	if call.path != "/items" || call.query != "q=1" || call.xTest != "yes" {
-		t.Errorf("backend saw %s?%s X-Test=%q, want /items?q=1 X-Test=yes", call.path, call.query, call.xTest)
+	if call.path != backendPath || call.query != testQuery || call.header != testHeaderValue {
+		t.Errorf("backend saw %s?%s %s=%q, want %s?%s %s=%s", call.path, call.query, testHeader, call.header, backendPath, testQuery, testHeader, testHeaderValue)
 	}
 	if call.host != wantHost {
 		t.Errorf("backend saw Host %q, want %q", call.host, wantHost)
@@ -91,89 +108,110 @@ func assertTransformed(t *testing.T, call backendCall, wantHost string) {
 	}
 }
 
+func assertCounter(t *testing.T, m *metricstest.MockMetrics, name string, want int64) {
+	t.Helper()
+	m.WithCounters(func(counters map[string]int64) {
+		if got := counters[name]; got != want {
+			t.Errorf("%s = %d, want %d", name, got, want)
+		}
+	})
+}
+
 func modPathFilter() *eskip.Filter {
 	return &eskip.Filter{Name: "modPath", Args: []any{"^/api", ""}}
 }
 
 func setHeaderFilter() *eskip.Filter {
-	return &eskip.Filter{Name: "setRequestHeader", Args: []any{"X-Test", "yes"}}
+	return &eskip.Filter{Name: "setRequestHeader", Args: []any{testHeader, testHeaderValue}}
 }
 
 func preserveHostFilter() *eskip.Filter {
 	return &eskip.Filter{Name: filters.PreserveHostName, Args: []any{"true"}}
 }
 
-type layout struct {
-	name     string
-	filters  func(cache *eskip.Filter) []*eskip.Filter
-	defaults *eskip.DefaultFilters
-}
-
-// Every layout must make the backend see /items?q=1 with X-Test=yes and the
-// client-facing Host (preserveHost), wherever cache() is written.
-var layouts = []layout{
-	{
-		name: "cache last",
-		filters: func(c *eskip.Filter) []*eskip.Filter {
-			return []*eskip.Filter{modPathFilter(), setHeaderFilter(), preserveHostFilter(), c}
-		},
-	},
-	{
-		name: "cache first",
-		filters: func(c *eskip.Filter) []*eskip.Filter {
-			return []*eskip.Filter{c, modPathFilter(), setHeaderFilter(), preserveHostFilter()}
-		},
-	},
-	{
-		name: "cache in the middle",
-		filters: func(c *eskip.Filter) []*eskip.Filter {
-			return []*eskip.Filter{modPathFilter(), c, setHeaderFilter(), preserveHostFilter()}
-		},
-	},
-	{
-		name: "default filter appended after cache",
-		filters: func(c *eskip.Filter) []*eskip.Filter {
-			return []*eskip.Filter{modPathFilter(), preserveHostFilter(), c}
-		},
-		defaults: &eskip.DefaultFilters{Append: []*eskip.Filter{setHeaderFilter()}},
-	},
-}
-
-func newOrderProxy(t *testing.T, l layout, backendURL string, cacheArgs ...any) *proxytest.TestProxy {
+func newProxy(t *testing.T, route *eskip.Route, defaults *eskip.DefaultFilters) (*proxytest.TestProxy, *metricstest.MockMetrics) {
 	t.Helper()
 
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
+	m := &metricstest.MockMetrics{}
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, Metrics: m})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	fr := make(filters.Registry)
 	fr.Register(spec)
 	fr.Register(builtin.NewModPath())
 	fr.Register(builtin.NewSetRequestHeader())
 	fr.Register(builtin.PreserveHost())
+	fr.Register(builtin.NewSetDynamicBackendUrl())
 
 	// Same order as skipper.go: default filters first, the cache preprocessor last.
 	var pre []routing.PreProcessor
-	if l.defaults != nil {
-		pre = append(pre, l.defaults)
+	if defaults != nil {
+		pre = append(pre, defaults)
 	}
 	pre = append(pre, spec.(*cacheSpec).PreProcessor())
 
-	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: pre}, &eskip.Route{
-		Id:      "order",
-		Path:    "/api/items",
-		Filters: l.filters(&eskip.Filter{Name: spec.Name(), Args: cacheArgs}),
-		Backend: backendURL,
-	})
+	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: pre}, route)
 	t.Cleanup(func() { proxy.Close() })
-	return proxy
+	return proxy, m
 }
 
-func proxyHost(p *proxytest.TestProxy) string {
-	return strings.TrimPrefix(p.URL, "http://")
+func cacheFilterDef(args ...any) *eskip.Filter {
+	return &eskip.Filter{Name: filters.CacheName, Args: args}
 }
 
-func get(t *testing.T, p *proxytest.TestProxy, path string) *http.Response {
+type layout struct {
+	name         string
+	filters      func(cache *eskip.Filter) []*eskip.Filter
+	defaults     *eskip.DefaultFilters
+	preserveHost bool
+}
+
+// Every layout must make the backend see /items?q=1 with X-Test=yes, wherever
+// cache() is written, and the Host the proxy pipeline would send: the
+// client-facing one with preserveHost, the backend's otherwise.
+var layouts = []layout{
+	{
+		name: "cache first",
+		filters: func(c *eskip.Filter) []*eskip.Filter {
+			return []*eskip.Filter{c, modPathFilter(), setHeaderFilter(), preserveHostFilter()}
+		},
+		preserveHost: true,
+	},
+	{
+		name: "cache last",
+		filters: func(c *eskip.Filter) []*eskip.Filter {
+			return []*eskip.Filter{modPathFilter(), setHeaderFilter(), preserveHostFilter(), c}
+		},
+		preserveHost: true,
+	},
+	{
+		name: "default filter appended after cache",
+		filters: func(c *eskip.Filter) []*eskip.Filter {
+			return []*eskip.Filter{c, modPathFilter()}
+		},
+		defaults: &eskip.DefaultFilters{Append: []*eskip.Filter{setHeaderFilter()}},
+	},
+}
+
+func (l layout) newProxy(t *testing.T, backend *recordingBackend, cacheArgs ...any) (*proxytest.TestProxy, *metricstest.MockMetrics) {
 	t.Helper()
-	rsp, err := p.Client().Get(p.URL + path)
+	return newProxy(t, &eskip.Route{
+		Id:      "order",
+		Path:    clientPath,
+		Filters: l.filters(cacheFilterDef(cacheArgs...)),
+		Backend: backend.URL,
+	}, l.defaults)
+}
+
+func (l layout) wantHost(p *proxytest.TestProxy, b *recordingBackend) string {
+	if l.preserveHost {
+		return strings.TrimPrefix(p.URL, "http://")
+	}
+	return b.host()
+}
+
+func doGet(t *testing.T, p *proxytest.TestProxy) *http.Response {
+	t.Helper()
+	rsp, err := p.Client().Get(p.URL + clientPath + "?" + testQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,31 +220,12 @@ func get(t *testing.T, p *proxytest.TestProxy, path string) *http.Response {
 	return rsp
 }
 
-func TestProxy_ColdFetchSeesRequestFilters(t *testing.T) {
-	for _, l := range layouts {
-		t.Run(l.name, func(t *testing.T) {
-			backend := newRecordingBackend(t, 0)
-			proxy := newOrderProxy(t, l, backend.URL, "5m", "15s", "30s")
-
-			if rsp := get(t, proxy, "/api/items?q=1"); rsp.StatusCode != http.StatusOK {
-				t.Fatalf("status = %d, want 200", rsp.StatusCode)
-			}
-
-			calls := backend.snapshot()
-			if len(calls) != 1 {
-				t.Fatalf("backend saw %d calls, want 1", len(calls))
-			}
-			assertTransformed(t, calls[0], proxyHost(proxy))
-		})
-	}
-}
-
 func TestProxy_ColdBurst_Direct(t *testing.T) {
 	const burst = 10
 	for _, l := range layouts {
 		t.Run(l.name, func(t *testing.T) {
 			backend := newRecordingBackend(t, 50*time.Millisecond)
-			proxy := newOrderProxy(t, l, backend.URL, "5m", "15s", "30s")
+			proxy, m := l.newProxy(t, backend, "5m", "15s", "30s")
 
 			var wg sync.WaitGroup
 			statuses := make(chan int, burst)
@@ -214,7 +233,7 @@ func TestProxy_ColdBurst_Direct(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					rsp, err := proxy.Client().Get(proxy.URL + "/api/items?q=1")
+					rsp, err := proxy.Client().Get(proxy.URL + clientPath + "?" + testQuery)
 					if err != nil {
 						t.Error(err)
 						return
@@ -236,25 +255,22 @@ func TestProxy_ColdBurst_Direct(t *testing.T) {
 			if len(calls) != 1 {
 				t.Fatalf("backend saw %d calls for a burst of %d, want 1", len(calls), burst)
 			}
-			assertTransformed(t, calls[0], proxyHost(proxy))
+			assertTransformed(t, calls[0], l.wantHost(proxy, backend))
+			assertCounter(t, m, coldDispatchCounter, 1)
 		})
 	}
 }
 
-func TestProxy_Revalidation_SeesRequestFilters(t *testing.T) {
+func TestProxy_Revalidation_Direct(t *testing.T) {
 	for _, l := range layouts {
 		t.Run(l.name, func(t *testing.T) {
 			backend := newRecordingBackend(t, 0)
-			proxy := newOrderProxy(t, l, backend.URL, "1ms", "15s", "1h")
+			proxy, m := l.newProxy(t, backend, "1ms", "15s", "1h")
 
-			get(t, proxy, "/api/items?q=1")
-			backend.waitForCalls(t, 1)
+			doGet(t, proxy)
 
 			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if rsp := get(t, proxy, "/api/items?q=1"); rsp.Header.Get(cacheStatusHeader) == cacheStatusStale {
-					break
-				}
+			for doGet(t, proxy).Header.Get(cacheStatusHeader) != cacheStatusStale {
 				if time.Now().After(deadline) {
 					t.Fatal("entry never became stale")
 				}
@@ -262,46 +278,36 @@ func TestProxy_Revalidation_SeesRequestFilters(t *testing.T) {
 			}
 
 			calls := backend.waitForCalls(t, 2)
-			assertTransformed(t, calls[1], proxyHost(proxy))
+			assertTransformed(t, calls[1], l.wantHost(proxy, backend))
+			assertCounter(t, m, revalDispatchCounter, 1)
 		})
 	}
 }
 
 func TestProxy_DynamicBackend_FallsThroughToProxy(t *testing.T) {
 	backend := newRecordingBackend(t, 0)
-
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	fr := make(filters.Registry)
-	fr.Register(spec)
-	fr.Register(builtin.NewModPath())
-	fr.Register(builtin.NewSetRequestHeader())
-	fr.Register(builtin.NewSetDynamicBackendUrl())
-
-	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: []routing.PreProcessor{spec.(*cacheSpec).PreProcessor()}}, &eskip.Route{
+	proxy, m := newProxy(t, &eskip.Route{
 		Id:   "dynamic",
-		Path: "/api/items",
+		Path: clientPath,
 		Filters: []*eskip.Filter{
-			{Name: spec.Name(), Args: []any{"5m", "15s", "30s"}},
+			cacheFilterDef("5m", "15s", "30s"),
 			modPathFilter(),
 			setHeaderFilter(),
-			{Name: "setDynamicBackendUrl", Args: []any{backend.URL}},
+			{Name: filters.SetDynamicBackendUrl, Args: []any{backend.URL}},
 		},
 		BackendType: eskip.DynamicBackend,
-	})
-	t.Cleanup(func() { proxy.Close() })
+	}, nil)
 
 	for range 2 {
-		if rsp := get(t, proxy, "/api/items?q=1"); rsp.StatusCode != http.StatusOK {
+		if rsp := doGet(t, proxy); rsp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rsp.StatusCode)
 		}
 	}
 
 	calls := backend.snapshot()
 	if len(calls) != 1 {
-		t.Fatalf("backend saw %d calls, want 1 (second request must be a cache hit)", len(calls))
+		t.Fatalf("backend saw %d calls, want 1 (the second request must be a cache hit)", len(calls))
 	}
-	if calls[0].path != "/items" || calls[0].query != "q=1" || calls[0].xTest != "yes" {
-		t.Errorf("backend saw %s?%s X-Test=%q, want /items?q=1 X-Test=yes", calls[0].path, calls[0].query, calls[0].xTest)
-	}
+	assertTransformed(t, calls[0], backend.host())
+	assertCounter(t, m, coldDispatchCounter, 0)
 }

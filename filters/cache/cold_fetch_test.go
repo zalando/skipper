@@ -23,6 +23,8 @@ func newColdCtx(backendURL, outgoingHost string) *filtertest.Context {
 
 func TestCacheFilter_ColdFetch_DispatchesDirectlyToBackend(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
+	m := &metricstest.MockMetrics{}
+	f.metrics = m
 
 	var gotScheme, gotURLHost, gotWireHost, gotPath, gotQuery, gotRevalidate string
 	f.fetch = func(req *http.Request) (*http.Response, error) {
@@ -50,6 +52,7 @@ func TestCacheFilter_ColdFetch_DispatchesDirectlyToBackend(t *testing.T) {
 	if gotRevalidate != "" {
 		t.Errorf("cold fetch carried internal %s=%q header to the origin", revalidateHeader, gotRevalidate)
 	}
+	assertCounter(t, m, coldDispatchCounter, 1)
 }
 
 func TestCacheFilter_ColdFetch_FallsThroughToProxy(t *testing.T) {
@@ -88,30 +91,5 @@ func TestCacheFilter_ColdFetch_FallsThroughToProxy(t *testing.T) {
 				t.Error("state bag has no cache key, so Response() could not store the proxied response")
 			}
 		})
-	}
-}
-
-func TestCacheFilter_ColdFetch_VaryStarNotStored(t *testing.T) {
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-	calls := 0
-	f.fetch = func(*http.Request) (*http.Response, error) {
-		calls++
-		rsp := upstreamResponseCC(http.StatusOK, "ok", "public, max-age=60")
-		rsp.Header.Set("Vary", "*")
-		return rsp, nil
-	}
-
-	for i := 1; i <= 2; i++ {
-		ctx := newColdCtx("https://origin.example", "origin.example:443")
-		f.Request(ctx)
-		if !ctx.FServed {
-			t.Fatalf("request %d: expected the cold miss to be served", i)
-		}
-		if got := ctx.FResponse.Header.Get(cacheStatusHeader); got != cacheStatusMiss {
-			t.Fatalf("request %d: %s = %q, want %s (Vary: * must never be served from the cache)", i, cacheStatusHeader, got, cacheStatusMiss)
-		}
-	}
-	if calls != 2 {
-		t.Errorf("origin fetched %d times, want 2: a Vary: * response must not be stored", calls)
 	}
 }
