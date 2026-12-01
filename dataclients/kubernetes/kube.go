@@ -36,16 +36,14 @@ const (
 	// the endpoint count in any zone and the global minimum across all zones,
 	// following Kubernetes TopologySpreadConstraints maxSkew semantics.
 	DefaultMaxZoneSkew = 1
-)
 
-// DefaultDataPlaneLabelSelector selects the Service(s) considered part of
-// the data plane whose combined endpoint zone distribution is checked to
-// decide whether zone-aware routing is enabled, when no selector is
-// explicitly configured.
-var DefaultDataPlaneLabelSelector = map[string]string{
-	"application": "skipper-ingress",
-	"component":   "ingress",
-}
+	// DefaultDataPlaneServiceNamespace is the default namespace used to look up
+	// the data plane Service's endpointslice when checking zone distribution.
+	DefaultDataPlaneServiceNamespace = "kube-system"
+	// DefaultDataPlaneServiceName is the default service name used to look up
+	// the data plane Service's endpointslice when checking zone distribution.
+	DefaultDataPlaneServiceName = "skipper-ingress"
+)
 
 // PathMode values are used to control the ingress path interpretation. The path mode can
 // be set globally for all ingress paths, and it can be overruled by the individual ingress
@@ -305,16 +303,15 @@ type Options struct {
 	// addresses from the referenced Service object.
 	IngressStatusFromService string
 
-	// DataPlaneLabelSelector selects the Service(s) considered part of the data
-	// plane whose combined endpoint zone distribution is checked to decide
-	// whether zone-aware routing is enabled. All matching Services across all
-	// namespaces are aggregated into a single pool before the balance check
-	// runs. nil means use DefaultDataPlaneLabelSelector
-	// ({"application": "skipper-ingress", "component": "ingress"}). An
-	// explicitly empty, non-nil map matches no Service, which permanently
-	// disables zone-aware routing (safe default-closed behavior, logged on
-	// every poll).
-	DataPlaneLabelSelector map[string]string
+	// DataPlaneServiceNamespace is the namespace of the data plane Service
+	// whose endpoint zone distribution is checked to decide whether
+	// zone-aware routing is enabled. Defaults to "kube-system".
+	DataPlaneServiceNamespace string
+
+	// DataPlaneServiceName is the service name of the data plane Service whose
+	// endpoint zone distribution is checked to decide whether zone-aware
+	// routing is enabled. Defaults to "skipper-ingress".
+	DataPlaneServiceName string
 
 	// MaxZoneSkew is the maximum permitted difference between the endpoint count in any
 	// zone and the global minimum across all zones for the data plane, following

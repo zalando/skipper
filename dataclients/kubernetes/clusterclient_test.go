@@ -112,7 +112,7 @@ func TestMissingDataPlaneServiceLoggedEveryPoll(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	const wantMessage = "no service found matching map[application:skipper-ingress component:ingress]; cannot determine data-plane zone balance"
+	const wantMessage = "endpointslice kube-system/skipper-ingress not found; cannot determine zone balance"
 
 	assert.True(t, containsCount(logBuf.String(), wantMessage, pollCount), "expected %q to be logged exactly %d times, log output:\n%s", wantMessage, pollCount, logBuf.String())
 }
