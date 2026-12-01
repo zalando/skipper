@@ -155,7 +155,7 @@ func newOrderProxy(t *testing.T, l layout, backendURL string, cacheArgs ...any) 
 	if l.defaults != nil {
 		pre = append(pre, l.defaults)
 	}
-	pre = append(pre, NewPreProcessor())
+	pre = append(pre, spec.(*cacheSpec).PreProcessor())
 
 	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: pre}, &eskip.Route{
 		Id:      "order",
@@ -278,7 +278,7 @@ func TestProxy_DynamicBackend_FallsThroughToProxy(t *testing.T) {
 	fr.Register(builtin.NewSetRequestHeader())
 	fr.Register(builtin.NewSetDynamicBackendUrl())
 
-	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: []routing.PreProcessor{NewPreProcessor()}}, &eskip.Route{
+	proxy := proxytest.WithRoutingOptions(fr, routing.Options{PreProcessors: []routing.PreProcessor{spec.(*cacheSpec).PreProcessor()}}, &eskip.Route{
 		Id:   "dynamic",
 		Path: "/api/items",
 		Filters: []*eskip.Filter{

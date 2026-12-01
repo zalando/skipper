@@ -7,9 +7,9 @@ import (
 
 type preProcessor struct{}
 
-// NewPreProcessor returns the routing.PreProcessor that guarantees cache() is
-// the last filter of every route. It is a no-op until the implementation lands.
-func NewPreProcessor() routing.PreProcessor {
+// PreProcessor returns the routing.PreProcessor that guarantees cache() is the
+// last filter of every route. It is a no-op until the implementation lands.
+func (s *cacheSpec) PreProcessor() routing.PreProcessor {
 	return preProcessor{}
 }
 

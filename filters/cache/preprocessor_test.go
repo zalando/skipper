@@ -6,6 +6,7 @@ import (
 
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
+	"github.com/zalando/skipper/routing"
 )
 
 func filterNames(fs []*eskip.Filter) []string {
@@ -14,6 +15,13 @@ func filterNames(fs []*eskip.Filter) []string {
 		names[i] = f.String()
 	}
 	return names
+}
+
+func newPreProcessor(t *testing.T) routing.PreProcessor {
+	t.Helper()
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
+	t.Cleanup(func() { spec.(*cacheSpec).Close() })
+	return spec.(*cacheSpec).PreProcessor()
 }
 
 func TestPreProcessor_MoveCacheLast(t *testing.T) {
@@ -81,7 +89,7 @@ func TestPreProcessor_MoveCacheLast(t *testing.T) {
 				before := filterNames(route.Filters)
 				wantType, wantBackend := route.BackendType, route.Backend
 
-				out := NewPreProcessor().Do([]*eskip.Route{route})
+				out := newPreProcessor(t).Do([]*eskip.Route{route})
 
 				if len(out) != 1 {
 					t.Fatalf("got %d routes, want 1", len(out))
@@ -96,7 +104,7 @@ func TestPreProcessor_MoveCacheLast(t *testing.T) {
 					t.Errorf("input route was mutated: %v, want %v", got, before)
 				}
 
-				again := NewPreProcessor().Do(out)
+				again := newPreProcessor(t).Do(out)
 				if got := filterNames(again[0].Filters); !slices.Equal(got, tt.want) {
 					t.Errorf("second Do changed filters to %v, want %v", got, tt.want)
 				}
@@ -113,7 +121,7 @@ func TestPreProcessor_ManyRoutes(t *testing.T) {
 		{Id: "without-cache", Filters: []*eskip.Filter{other}},
 	}
 
-	out := NewPreProcessor().Do(routes)
+	out := newPreProcessor(t).Do(routes)
 
 	if len(out) != 2 {
 		t.Fatalf("got %d routes, want 2", len(out))
