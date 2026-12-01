@@ -29,6 +29,7 @@ Skipper
 - allows modification of the requests and responses with filters that are independently configured for each route
 - simultaneously streams incoming requests and backend responses
 - optionally acts as a final endpoint (shunt), e.g. as a static file server or a mock backend for diagnostics
+- optionally echoes the request as JSON after filters have run (mirror), e.g. for debugging webhooks
 - updates routing rules without downtime, while supporting multiple types of data sources — including
   [etcd](https://github.com/coreos/etcd), [Kubernetes Ingress](https://opensource.zalando.com/skipper/data-clients/kubernetes/), [static files](https://opensource.zalando.com/skipper/data-clients/eskip-file/), [route string](https://opensource.zalando.com/skipper/data-clients/route-string/) and
   [custom configuration sources](https://opensource.zalando.com/skipper/tutorials/development/#dataclients)
