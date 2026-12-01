@@ -84,12 +84,13 @@ type clusterClient struct {
 	listChunkSize        int
 	metrics              metrics.Metrics
 
-	loggedMissingRouteGroups bool
-	routeGroupValidator      *definitions.RouteGroupValidator
-	ingressValidator         *definitions.IngressV1Validator
-	balancedAcrossZones      bool
-	dataPlaneLabelSelector   map[string]string
-	maxZoneSkew              int
+	loggedMissingRouteGroups  bool
+	routeGroupValidator       *definitions.RouteGroupValidator
+	ingressValidator          *definitions.IngressV1Validator
+	balancedAcrossZones       bool
+	dataPlaneServiceNamespace string
+	dataPlaneServiceName      string
+	maxZoneSkew               int
 }
 
 var (
@@ -197,11 +198,17 @@ func newClusterClient(o Options, apiURL, ingCls, rgCls string, quit <-chan struc
 		ingressStatusFromService:     o.IngressStatusFromService,
 	}
 
-	if o.DataPlaneLabelSelector != nil {
-		c.dataPlaneLabelSelector = o.DataPlaneLabelSelector
-	} else {
-		c.dataPlaneLabelSelector = DefaultDataPlaneLabelSelector
+	ns := o.DataPlaneServiceNamespace
+	if ns == "" {
+		ns = DefaultDataPlaneServiceNamespace
 	}
+	c.dataPlaneServiceNamespace = ns
+
+	name := o.DataPlaneServiceName
+	if name == "" {
+		name = DefaultDataPlaneServiceName
+	}
+	c.dataPlaneServiceName = name
 
 	if o.MaxZoneSkew != nil {
 		if *o.MaxZoneSkew < 0 {
@@ -785,7 +792,7 @@ func (c *clusterClient) fetchClusterState() (*clusterState, error) {
 		log.Errorf("failed to update ingress status: %v", err)
 	}
 
-	c.balancedAcrossZones = state.isServiceBalancedAcrossZones(c.dataPlaneLabelSelector, c.maxZoneSkew)
+	c.balancedAcrossZones = state.isServiceBalancedAcrossZones(c.dataPlaneServiceNamespace, c.dataPlaneServiceName, c.maxZoneSkew)
 
 	return state, nil
 }
