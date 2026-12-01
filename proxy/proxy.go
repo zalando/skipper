@@ -421,8 +421,12 @@ func (e ratelimitError) Error() string   { return string(e) }
 func (e routeLookupError) Error() string { return string(e) }
 
 const (
-	errRatelimit   = ratelimitError("ratelimited")
-	errRouteLookup = routeLookupError("route lookup failed")
+	errRatelimit                           = ratelimitError("ratelimited")
+	errRouteLookup                         = routeLookupError("route lookup failed")
+	SkipperErrResponseFlag                 = "x-skipper-response-flags"
+	skipperErrResponseFlagConnRefused      = "Connection refused"
+	skipperErrResponseFlagNoRoute          = "No Route found"
+	SkipperErrResponseFlagNoReadyEndpoints = "No ready endpoints"
 )
 
 var (
@@ -519,11 +523,12 @@ type Proxy struct {
 // the required status code for the response sent from the main
 // ServeHTTP method. Alternatively, it can indicate that the request
 // was already handled, e.g. in case of deprecated shunting or the
-// upgrade request.
+// upgrade request. The backend outcome is independent of response ownership.
 type proxyError struct {
 	err              error
 	code             int
 	handled          bool
+	backendSuccess   bool
 	dialingFailed    bool
 	additionalHeader http.Header
 }
@@ -1067,7 +1072,7 @@ func (p *Proxy) lookupRoute(ctx *context) (rt *routing.Route, params map[string]
 	return ctx.routeLookup.Do(ctx.request)
 }
 
-func (p *Proxy) makeUpgradeRequest(ctx *context, req *http.Request) {
+func (p *Proxy) makeUpgradeRequest(ctx *context, req *http.Request) bool {
 	backendURL := req.URL
 
 	reverseProxy := httputil.NewSingleHostReverseProxy(backendURL)
@@ -1084,9 +1089,10 @@ func (p *Proxy) makeUpgradeRequest(ctx *context, req *http.Request) {
 		dialTimeout:     p.upgradeDialTimeout,
 	}
 
-	upgradeProxy.serveHTTP(ctx.responseWriter, req)
+	backendSuccess := upgradeProxy.serveHTTP(ctx.responseWriter, req)
 	ctx.successfulUpgrade = true
 	ctx.Logger().Debugf("finished upgraded protocol %s session", getUpgradeRequest(ctx.request))
+	return backendSuccess
 }
 
 func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Context) (*http.Response, *proxyError) {
@@ -1120,10 +1126,10 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 		// see also https://github.com/golang/go/blob/9159cd4ec6b0e9475dc9c71c830035c1c4c13483/src/net/http/httputil/reverseproxy.go#L423-L428
 		req.Header.Set("Connection", "Upgrade")
 		req.Header.Set("Upgrade", payloadProtocol)
-		p.makeUpgradeRequest(ctx, req)
+		backendSuccess := p.makeUpgradeRequest(ctx, req)
 
 		// We are not owner of the connection anymore.
-		return nil, &proxyError{handled: true}
+		return nil, &proxyError{handled: true, backendSuccess: backendSuccess}
 	}
 
 	roundTripper, err := p.getRoundTripper(ctx, req)
@@ -1508,10 +1514,12 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 		if perr != nil {
 			requestStopWatch.Start()
 			if done != nil {
-				done(false)
+				done(perr.backendSuccess)
 			}
 
-			p.metrics.IncErrorsBackend(ctx.route.Id)
+			if !perr.backendSuccess {
+				p.metrics.IncErrorsBackend(ctx.route.Id)
+			}
 
 			if retryable(ctx, perr) {
 				if p.tracing.clientTraceByTag {
@@ -1650,7 +1658,7 @@ func (p *Proxy) serveResponse(ctx *context) {
 
 	if err != nil {
 		p.metrics.IncErrorsStreaming(ctx.route.Id)
-		ctx.Logger().Debugf("error while copying the response stream: %v", err)
+		ctx.Logger().Errorf("error while copying the response stream: %v", err)
 		p.tracing.setTag(ctx.proxySpan, ErrorTag, true)
 		p.tracing.setTag(ctx.proxySpan, StreamBodyEvent, StreamBodyError)
 		p.tracing.logStreamEvent(ctx.proxySpan, StreamBodyEvent, fmt.Sprintf("Failed to stream response: %v", err))
@@ -2100,9 +2108,11 @@ func (p *Proxy) makeErrorResponse(ctx *context, perr *proxyError) {
 	switch {
 	case perr == errRouteLookupFailed:
 		code = p.defaultHTTPStatus
+		ctx.response.Header.Set(SkipperErrResponseFlag, skipperErrResponseFlagNoRoute)
 	case perr.code == -1:
 		// -1 == dial connection refused
 		code = http.StatusBadGateway
+		ctx.response.Header.Set(SkipperErrResponseFlag, skipperErrResponseFlagConnRefused)
 	case perr.code != 0:
 		code = perr.code
 		if perr.code == 499 {
@@ -2114,7 +2124,7 @@ func (p *Proxy) makeErrorResponse(ctx *context, perr *proxyError) {
 		}
 	}
 
-	text := http.StatusText(code) + "\n"
+	text := http.StatusText(code)
 	ctx.response.Header.Set("Content-Length", strconv.Itoa(len(text)))
 	ctx.response.StatusCode = code
 
