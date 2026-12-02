@@ -414,3 +414,9 @@ underscore before mapping them, as Apache httpd and nginx
 (`underscores_in_headers off`) do, such that a filter removing `X-Auth-User`
 cannot be bypassed by sending `X_Auth_User`. Applications behind a `fastcgi`
 backend that rely on underscore headers have to use the dash spelling instead.
+
+Without `setFastCgiFilename` the script file name is taken from the request
+path, relative to the working directory of the FastCGI server. The path is
+cleaned before it is mapped, so `.` and `..` segments and repeated slashes are
+resolved and `/../../tmp/x.php` selects `tmp/x.php`, not a file outside of the
+working directory. A request for `/` selects `index.php`.

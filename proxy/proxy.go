@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"runtime"
 	"runtime/pprof"
 	"slices"
@@ -1271,8 +1272,8 @@ func (p *Proxy) getRoundTripper(ctx *context, req *http.Request) (http.RoundTrip
 		f := "index.php"
 		if sf, ok := ctx.StateBag()["fastCgiFilename"]; ok {
 			f = sf.(string)
-		} else if len(req.URL.Path) > 1 && req.URL.Path != "/" {
-			f = req.URL.Path[1:]
+		} else if cleaned := path.Clean(req.URL.Path); len(cleaned) > 1 {
+			f = cleaned[1:]
 		}
 		rt, err := fastcgi.NewRoundTripper(p.log, req.URL.Host, f)
 		if err != nil {
