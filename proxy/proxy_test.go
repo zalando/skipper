@@ -772,6 +772,51 @@ func TestFastCgi(t *testing.T) {
 
 }
 
+func TestFastCgiCleansScriptFilename(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	go fcgi.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(fcgi.ProcessEnv(r)["SCRIPT_FILENAME"]))
+	}))
+
+	tp, err := newTestProxy(fmt.Sprintf(`fastcgi: * -> "fastcgi://%s"`, l.Addr()), FlagsNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tp.close()
+
+	for _, tt := range []struct {
+		path string
+		want string
+	}{
+		{"/", "index.php"},
+		{"/hello.php", "hello.php"},
+		{"/app/hello.php", "app/hello.php"},
+		{"//hello.php", "hello.php"},
+		{"/app/./hello.php", "app/hello.php"},
+		{"/app/../hello.php", "hello.php"},
+		{"/../../tmp/evil.php", "tmp/evil.php"},
+		{"/..", "index.php"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			u, _ := url.ParseRequestURI("https://www.example.org" + tt.path)
+			r := &http.Request{URL: u, Method: "GET"}
+			w := httptest.NewRecorder()
+			tp.proxy.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status got: %d, want: %d", w.Code, http.StatusOK)
+			}
+			if got := w.Body.String(); got != tt.want {
+				t.Errorf("SCRIPT_FILENAME got: %q, want: %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFastCgiServiceUnavailable(t *testing.T) {
 	tp, err := newTestProxy(`fastcgi: * -> "fastcgi://invalid.test"`, FlagsNone)
 	if err != nil {

@@ -55,6 +55,10 @@ _Avoid_: load balanced target
 **Forward Backend**:
 Rewritten by the `ForwardPreProcessor` to a configured target, then collapsed into a Network Backend.
 
+**FastCGI Backend**:
+A Network or LB Backend with the `fastcgi://` scheme, where the proxy sends the request as FastCGI parameters to an application server such as PHP-FPM. The script is selected by `setFastCgiFilename` or, without it, by the cleaned request path.
+_Avoid_: PHP backend
+
 ## Predicates
 
 **Predicate**:
