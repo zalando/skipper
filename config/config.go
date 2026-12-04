@@ -785,7 +785,7 @@ func NewConfig() *Config {
 	flag.DurationVar(&cfg.SwarmValkeyDialTimeout, "swarm-valkey-dial-timeout", net.DefaultDialTimeout, "set valkey client dial timeout")
 	flag.DurationVar(&cfg.SwarmValkeyKeepAlive, "swarm-valkey-keepalive", net.DefaultKeepAlive, "set valkey keepalive probes interval")
 	flag.DurationVar(&cfg.SwarmValkeyUpdateInterval, "swarm-valkey-update-interval", net.DefaultUpdateInterval, "set update interval to update valkey addresses")
-	flag.BoolVar(&cfg.EnableSwarmMTLS, "enable-swarm-mtls", false, "enables mutual TLS to valkey swarm shards. It requires -swarm-client-cert and -swarm-client-key and uses -swarm-ca to verify the shard server certificates")
+	flag.BoolVar(&cfg.EnableSwarmMTLS, "enable-swarm-mtls", false, "enables mutual TLS to valkey or redis swarm shards. It requires -swarm-client-cert and -swarm-client-key and uses -swarm-ca to verify the shard server certificates")
 	flag.StringVar(&cfg.SwarmClientCertFile, "swarm-client-cert", "", "path to the client certificate skipper presents to swarm shards, requires -enable-swarm-mtls")
 	flag.StringVar(&cfg.SwarmClientKeyFile, "swarm-client-key", "", "path to the private key of -swarm-client-cert, requires -enable-swarm-mtls")
 	flag.DurationVar(&cfg.SwarmClientCertRefreshInterval, "swarm-client-cert-refresh-interval", 0, "interval to reload -swarm-client-cert and -swarm-client-key, defaults to 5m")
@@ -1008,15 +1008,12 @@ func (c *Config) parseSwarmMTLS() error {
 		return nil
 	}
 
-	valkeySwarm := len(c.SwarmValkeyURLs.values) > 0 || c.KubernetesValkeyServiceName != "" || c.SwarmValkeyEndpointsRemoteURL != ""
-	redisSwarm := len(c.SwarmRedisURLs.values) > 0 || c.KubernetesRedisServiceName != "" || c.SwarmRedisEndpointsRemoteURL != ""
 	if !c.EnableSwarm {
 		log.Warn("enable-swarm-mtls is ignored without enable-swarm")
-	} else if !valkeySwarm {
-		if redisSwarm {
-			return fmt.Errorf("enable-swarm-mtls is not supported for redis swarm")
-		}
-		log.Warn("enable-swarm-mtls is ignored without a valkey swarm")
+	} else if len(c.SwarmRedisURLs.values) == 0 && len(c.SwarmValkeyURLs.values) == 0 &&
+		c.KubernetesRedisServiceName == "" && c.KubernetesValkeyServiceName == "" &&
+		c.SwarmRedisEndpointsRemoteURL == "" && c.SwarmValkeyEndpointsRemoteURL == "" {
+		log.Warn("enable-swarm-mtls is ignored without a valkey or redis swarm")
 	}
 
 	if _, err := tls.LoadX509KeyPair(c.SwarmClientCertFile, c.SwarmClientKeyFile); err != nil {
