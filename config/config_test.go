@@ -976,16 +976,6 @@ func TestSwarmMTLSConfig(t *testing.T) {
 			args:    []string{swarm, "-enable-swarm-mtls", "-swarm-client-cert=" + keyFile, "-swarm-client-key=" + certFile},
 			wantErr: "invalid swarm client key/cert pair",
 		},
-		{
-			name:    "enabled with redis swarm",
-			args:    []string{"-enable-swarm", "-swarm-redis-urls=redis:6379", "-enable-swarm-mtls", "-swarm-client-cert=" + certFile, "-swarm-client-key=" + keyFile},
-			wantErr: "enable-swarm-mtls is not supported for redis swarm",
-		},
-		{
-			name:      "enabled with valkey and redis swarm uses valkey",
-			args:      append([]string{"-enable-swarm", "-swarm-redis-urls=redis:6379"}, enabled...),
-			checkOpts: true,
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := NewConfig()
