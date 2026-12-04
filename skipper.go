@@ -1188,6 +1188,12 @@ type Options struct {
 	SwarmValkeyKeepAlive          time.Duration
 	SwarmValkeyConnLifetime       time.Duration
 	SwarmValkeyUpdateInterval     time.Duration
+	// swarm mTLS
+	EnableSwarmMTLS                bool
+	SwarmCA                        *x509.CertPool
+	SwarmClientCertFile            string
+	SwarmClientKeyFile             string
+	SwarmClientCertRefreshInterval time.Duration
 
 	// SwarmRegistry specifies an optional callback function that is
 	// called after ratelimit registry is initialized
@@ -2261,16 +2267,21 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 			log.Infof("Valkey based swarm with %d shards", len(o.SwarmValkeyURLs))
 
 			valkeyOptions = &skpnet.ValkeyOptions{
-				Addrs:            o.SwarmValkeyURLs,
-				UpdateInterval:   o.SwarmValkeyUpdateInterval,
-				Username:         o.SwarmValkeyUsername,
-				Password:         o.SwarmValkeyPassword,
-				ConnWriteTimeout: o.SwarmValkeyConnWriteTimeout,
-				DialTimeout:      o.SwarmValkeyDialTimeout,
-				KeepAlive:        o.SwarmValkeyKeepAlive,
-				ConnLifetime:     o.SwarmValkeyConnLifetime,
-				Tracer:           tracer,
-				Log:              log.New(),
+				Addrs:                     o.SwarmValkeyURLs,
+				UpdateInterval:            o.SwarmValkeyUpdateInterval,
+				Username:                  o.SwarmValkeyUsername,
+				Password:                  o.SwarmValkeyPassword,
+				ConnWriteTimeout:          o.SwarmValkeyConnWriteTimeout,
+				DialTimeout:               o.SwarmValkeyDialTimeout,
+				KeepAlive:                 o.SwarmValkeyKeepAlive,
+				ConnLifetime:              o.SwarmValkeyConnLifetime,
+				EnableMTLS:                o.EnableSwarmMTLS,
+				ClientCertFile:            o.SwarmClientCertFile,
+				ClientKeyFile:             o.SwarmClientKeyFile,
+				ClientCertRefreshInterval: o.SwarmClientCertRefreshInterval,
+				CA:                        o.SwarmCA,
+				Tracer:                    tracer,
+				Log:                       log.New(),
 			}
 
 		} else if len(o.SwarmRedisURLs) > 0 || o.KubernetesRedisServiceName != "" || o.SwarmRedisEndpointsRemoteURL != "" {
