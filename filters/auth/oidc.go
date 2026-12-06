@@ -884,6 +884,14 @@ func (f *tokenOidcFilter) getMaxAge(claimsMap map[string]any) time.Duration {
 	return maxAge
 }
 
+func sessionExpired(claims map[string]any) bool {
+	exp, ok := claims["exp"].(float64)
+	if !ok {
+		return false
+	}
+	return !time.Now().Before(time.Unix(int64(exp), 0))
+}
+
 func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 	var (
 		allowed   bool
@@ -916,6 +924,21 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 
 	cookie, ok := f.validateCookie(sessionCookie)
 	log.Debugf("Request: Cookie Validation: %v", ok)
+	if ok {
+		if err := json.Unmarshal([]byte(cookie), &container); err != nil {
+			unauthorized(
+				ctx,
+				"",
+				invalidToken,
+				r.Host,
+				fmt.Sprintf("Failed to deserialize cookie: %v.", err),
+			)
+
+			return
+		}
+		ok = !sessionExpired(container.Claims)
+		log.Debugf("Request: Session valid: %v", ok)
+	}
 	if !ok {
 		// 5. Authorization Server sends the End-User back to the Client with an Authorization Code.
 		if strings.Contains(r.URL.Path, f.redirectPath) {
@@ -923,7 +946,7 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 			return
 		}
 		// 1. Client prepares an Authentication Request containing the desired request parameters.
-		// clear existing, invalid cookies
+		// clear existing, invalid or expired cookies
 		var purgeCookies = make([]*http.Cookie, len(cookies))
 		for i, c := range cookies {
 			purgeCookies[i] = f.deleteOidcCookie(ctx, c.Name)
@@ -932,18 +955,6 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 		return
 	}
 
-	err := json.Unmarshal([]byte(cookie), &container)
-	if err != nil {
-		unauthorized(
-			ctx,
-			"",
-			invalidToken,
-			r.Host,
-			fmt.Sprintf("Failed to deserialize cookie: %v.", err),
-		)
-
-		return
-	}
 	// filter specific checks
 	switch f.typ {
 	case checkOIDCUserInfo:
@@ -968,7 +979,7 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 	ctx.StateBag()[oidcClaimsCacheKey] = container
 
 	// adding upstream headers
-	err = setHeaders(f.upstreamHeaders, ctx, container)
+	err := setHeaders(f.upstreamHeaders, ctx, container)
 	if err != nil {
 		ctx.Logger().Errorf("%v", err)
 		f.internalServerError(ctx)
