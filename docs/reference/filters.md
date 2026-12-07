@@ -4257,10 +4257,24 @@ recommended way to use RFC mode on authenticated routes.
 `Cache-Control` freshness directives are ignored. Semantic blockers (`no-store`,
 `private`) are respected in RFC mode but ignored in force mode.
 
+**Coalescing.** Concurrent `GET` requests for the same key do not all reach the
+backend. On a cold miss the first request (the leader) is forwarded by the
+proxy like any other request, with the filters written after `cache()` applied,
+and the other requests wait for it, at most 5 seconds and never longer than
+their own request lasts, and then read the cache. A waiting request never
+receives the leader's response itself, so responses are never shared between
+callers, only through the cache entry that the normal storage rules allow. If
+no entry appears (the leader failed or disconnected, or the response is not
+cacheable) a waiting request becomes the next leader, up to three times, and
+then goes to the backend on its own; responses that are not cacheable
+(`Vary: *`, `no-store` and `private` in RFC mode, `Authorization` without
+`public`) therefore do not queue requests behind each other. The leader's
+`If-None-Match` and `If-Modified-Since` request headers are removed, so that a
+client's conditional request cannot turn the response that is stored for
+everybody into a `304`.
+
 Stale-while-revalidate (SWR): a stale entry within the SWR window is served
-immediately while a background fetch refreshes the entry. Concurrent cold-miss
-requests for the same key are currently not coalesced: each one is forwarded
-to the backend. The SWR window's source depends on the mode: in force mode it's
+immediately while a background fetch refreshes the entry. The SWR window's source depends on the mode: in force mode it's
 the operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
 own [`stale-while-revalidate`](https://www.rfc-editor.org/rfc/rfc5861#section-3)
 `Cache-Control` directive — if the upstream never sends that directive, RFC-mode
@@ -4270,6 +4284,10 @@ static backend), otherwise it loops back through skipper's own listener; see
 `cache.reval_backend_dispatch` in the
 [operation guide](../operation/operation.md#cache) for the observability
 difference between the two.
+
+Proxy errors (backend not reachable, backend timeout, open circuit breaker)
+are never stored, and a request waiting for the failed leader takes over as
+described above.
 
 Only `GET` and `HEAD` requests are served from the cache and only `GET`
 responses are stored; other methods bypass the cache.

@@ -154,6 +154,8 @@ func NewCacheFilter(opts Options) filters.Spec {
 		filters:    make(map[filterCacheKey]*cacheFilter),
 	}
 
+	spec.flights = newFlightMap(opts.FlightMaxWait)
+
 	// Start shared background goroutines (one worker + one scraper for all filter instances)
 	spec.bgWg.Add(2)
 	go spec.revalidationWorker()
@@ -229,6 +231,7 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 		keyHeaders:   keyHeaders,
 		revalJobs:    s.revalJobs, // use spec-level shared channel
 		ctx:          s.ctx,       // cancelled when spec shuts down
+		flights:      s.flights,
 	}
 
 	cf.fetch = s.client.Do
@@ -380,6 +383,7 @@ type cacheFilter struct {
 	ctx       context.Context    // cancelled when cacheSpec shuts down
 	fetch     func(*http.Request) (*http.Response, error)
 	metrics   metrics.Metrics
+	flights   *flightMap // see flight.go
 }
 
 // tagSpan sets cache_status and (when >= 0) cache_ttl_remaining_ms
@@ -469,7 +473,8 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	if err != nil || entry == nil {
 		// Cold miss: fall through to the proxy, which applies the filters written
 		// after cache() and the backend handling. Response() stores the result.
-		// Cold misses are not coalesced.
+		// Concurrent misses on the same key wait for the leader's flight.
+		f.flightMiss(ctx, key)
 		return
 	}
 
@@ -523,6 +528,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	// Entry is past TTL+SWR but still in storage (kept alive by stale-if-error window).
 	// Treat as a miss so the upstream is hit; Response() will apply stale-if-error on 5xx.
 	if pastTTL {
+		f.flightMiss(ctx, key)
 		return
 	}
 
@@ -587,6 +593,21 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 // and invalidates on unsafe methods.
 func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	rsp := ctx.Response()
+	h, _ := ctx.StateBag()[stateBagFlight].(*flightHandle)
+	stored := false
+	if h != nil {
+		// Deferred so that the entry is in storage before any follower wakes up.
+		defer func() {
+			switch {
+			case stored:
+				h.release(flightStored)
+			case rsp.StatusCode < http.StatusInternalServerError && ctx.Request().Context().Err() == nil:
+				h.release(flightUncacheable) // healthy but not storable: followers must not queue behind it
+			default:
+				h.release(flightAborted)
+			}
+		}()
+	}
 	key, _ := ctx.StateBag()[stateBagKey].(string)
 	if key == "" {
 		return
@@ -725,6 +746,8 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	}
 	if err := f.storage.Set(ctx.Request().Context(), storeKey, entry); err != nil {
 		log.WithError(err).Warn("cache: Set failed (response store)")
+	} else {
+		stored = true
 	}
 	f.updateLRUBytesGauge(ctx)
 }

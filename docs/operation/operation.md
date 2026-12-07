@@ -2338,9 +2338,22 @@ There is no out-of-band operator invalidation API. To clear the cache outside th
 unsafe-method path, options are: wait for TTL expiry, restart the Skipper process (clears L1 in-memory cache only; L2 data persists), or
 delete the key directly in L2.
 
-Concurrent cold-miss requests for the same route and key are currently not coalesced:
-each one is forwarded to the backend through the normal proxy pipeline, so a burst of
-requests on a cold key can produce one origin request per client request.
+Concurrent cold-miss requests for the same route and key are coalesced with per-process
+flights (`GET` only). The first request per key goes through the normal proxy pipeline (all
+filters, load balancing, TLS, timeouts, `MeasureBackend*` metrics and the access log apply)
+and stores the response; the other requests wait for that flight and then read the cache.
+Stale entries are still refreshed by the background revalidation worker. Consequences to be
+aware of:
+
+- Waiting requests are bounded by their own request context and by a maximum wait (5s,
+  `cache.Options.FlightMaxWait`). When the wait runs out the request goes to the backend
+  itself, which is counted in `cache.flight_wait_timeout`. An abandoned flight is also
+  dropped after twice that time.
+- Coalescing is per Skipper process. With several instances behind a load balancer each
+  instance sends its own request, unless the traffic is routed by key.
+- When no entry is stored (leader failed, disconnected, or the response is not cacheable)
+  waiting requests become the next leader, at most three times, counted in
+  `cache.flight_takeover`.
 
 The L1 memory budget defaults to 25% of the container's cgroup memory limit,
 falling back to 2 GB if the limit is unreadable. Override with
@@ -2383,6 +2396,12 @@ flowchart TD
 - `cache.hit`: Counter, request served from cache without contacting the upstream
 - `cache.miss`: Counter, request not in cache; upstream was contacted
 - `cache.stale`: Counter, stale entry served while background revalidation was enqueued
+
+**Flights:**
+
+- `cache.flight_wait_duration`: Histogram, time a request waited for another request's flight before it read the cache again
+- `cache.flight_wait_timeout`: Counter, requests that gave up waiting after the maximum wait and went to the backend themselves
+- `cache.flight_takeover`: Counter, waiting requests that became the leader because the previous flight stored nothing
 
 **LRU (always active):**
 
