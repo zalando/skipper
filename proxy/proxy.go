@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"os"
 	"runtime"
@@ -569,10 +570,18 @@ func copyHeader(to, from http.Header) {
 
 func copyHeaderExcluding(to, from http.Header, excludeHeaders map[string]bool) {
 	for k, v := range from {
-		// The http package converts header names to their canonical version.
-		// Meaning that the lookup below will be done using the canonical version of the header.
-		if _, ok := excludeHeaders[k]; !ok {
-			to[http.CanonicalHeaderKey(k)] = v
+		ck := http.CanonicalHeaderKey(k)
+		if !excludeHeaders[ck] {
+			to[ck] = v
+		}
+	}
+	if excludeHeaders["Connection"] {
+		for _, f := range from["Connection"] {
+			for sf := range strings.SplitSeq(f, ",") {
+				if sf = textproto.TrimString(sf); sf != "" {
+					to.Del(sf)
+				}
+			}
 		}
 	}
 }
