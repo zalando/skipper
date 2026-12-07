@@ -60,6 +60,9 @@ type Options struct {
 	IsNoL2Err  func(error) bool // returns true if no L2Client error
 	L1TTL      time.Duration    // max TTL for write-through L1 warming; 0 = write-around
 	Metrics    metrics.Metrics  // nil defaults to metrics.Default
+
+	// FlightMaxWait bounds how long a follower waits for a flight; 0 = 5s.
+	FlightMaxWait time.Duration
 }
 
 // filterCacheKey identifies a unique cache filter configuration for registry lookup.
@@ -87,6 +90,7 @@ type cacheSpec struct {
 	closeOnce  sync.Once
 	muFilter   sync.Mutex
 	filters    map[filterCacheKey]*cacheFilter
+	flights    *flightMap
 }
 
 // statusCodeClass buckets an HTTP status code for the cache.result_total
