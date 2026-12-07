@@ -23,6 +23,7 @@ import (
 	"github.com/zalando/skipper/dataclients/kubernetes"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters/openpolicyagent/defaults"
+	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/otel"
@@ -167,6 +168,11 @@ type Config struct {
 	// host patch:
 	NormalizeHost bool          `yaml:"normalize-host"`
 	HostPatch     net.HostPatch `yaml:"-"`
+
+	// path patch
+	NormalizePath    bool          `yaml:"normalize-path"`
+	NormalizePathLog bool          `yaml:"normalize-path-log"`
+	PathPatch        net.PathPatch `yaml:"-"`
 
 	ValidateQuery    bool      `yaml:"validate-query"`
 	ValidateQueryLog bool      `yaml:"validate-query-log"`
@@ -577,6 +583,8 @@ func NewConfig() *Config {
 	flag.Var(cfg.ForwardedHeadersExcludeCIDRList, "forwarded-headers-exclude-cidrs", "disables addition of forwarded headers for the remote host IPs from the comma separated list of CIDRs")
 
 	flag.BoolVar(&cfg.NormalizeHost, "normalize-host", false, "converts request host to lowercase and removes port and trailing dot if any")
+	flag.BoolVar(&cfg.NormalizePath, "normalize-path", false, "converts request path to normalized path which does not contain dots nor semicolons nor double slashes")
+	flag.BoolVar(&cfg.NormalizePathLog, "normalize-path-log", false, "Logs if skipper normalized the path")
 	flag.BoolVar(&cfg.ValidateQuery, "validate-query", true, "Validates the HTTP Query of a request and if invalid responds with status code 400")
 	flag.BoolVar(&cfg.ValidateQueryLog, "validate-query-log", true, "Enable logging for validate query logs")
 	flag.Int64Var(&cfg.MaxContentLength, "max-content-length", 0, "Limit the maximum Content-Length value")
@@ -974,6 +982,14 @@ func (c *Config) ParseArgs(progname string, args []string) error {
 			RemoteTrailingDot: true,
 		}
 	}
+	if c.NormalizePath {
+		c.PathPatch = net.PathPatch{
+			Enabled: true,
+		}
+		if c.NormalizePathLog {
+			c.PathPatch.Log = &logging.DefaultLog{}
+		}
+	}
 
 	c.parseEnv()
 	return nil
@@ -1368,6 +1384,13 @@ func (c *Config) ToOptions() skipper.Options {
 				Patch:   c.HostPatch,
 				Handler: handler,
 			}
+		})
+	}
+
+	if c.PathPatch.Enabled {
+		wrappers = append(wrappers, func(handler http.Handler) http.Handler {
+			c.PathPatch.Handler = handler
+			return &c.PathPatch
 		})
 	}
 
