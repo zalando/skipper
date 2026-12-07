@@ -1187,7 +1187,8 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 	responseStopWatch.Start()
 
 	if endpointMetrics != nil {
-		endpointMetrics.IncRequests(routing.IncRequestsOptions{FailedRoundTrip: err != nil})
+		// A blocked request body is a filter rejection, not a backend failure.
+		endpointMetrics.IncRequests(routing.IncRequestsOptions{FailedRoundTrip: err != nil && !errors.Is(err, skpio.ErrBlocked)})
 	}
 	if p.tracing.clientTraceByTag {
 		ctx.proxySpan.SetTag(ClientTraceHTTPRoundTrip, time.Since(httpRoundtripTime).Microseconds())
