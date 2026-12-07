@@ -119,19 +119,19 @@ func TestOptionsFilterRegistry(t *testing.T) {
 		fr := o.filterRegistry()
 
 		assert.Contains(t, fr, filters.SetRequestHeaderName)
-		assert.Contains(t, fr, filters.LuaName)
+		assert.NotContains(t, fr, filters.LuaName)
 		assert.Contains(t, fr, filters.BearerInjectorName)
 	})
 
 	t.Run("disabled filters", func(t *testing.T) {
 		o := &Options{
 			CustomFilters:   []filters.Spec{auth.NewBearerInjector(nil)},
-			DisabledFilters: []string{filters.LuaName, filters.BearerInjectorName},
+			DisabledFilters: []string{filters.SetResponseHeaderName, filters.BearerInjectorName},
 		}
 		fr := o.filterRegistry()
 
 		assert.Contains(t, fr, filters.SetRequestHeaderName)
-		assert.NotContains(t, fr, filters.LuaName)
+		assert.NotContains(t, fr, filters.SetResponseHeaderName)
 		assert.NotContains(t, fr, filters.BearerInjectorName)
 	})
 
