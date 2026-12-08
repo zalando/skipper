@@ -981,3 +981,50 @@ func TestH3ServerFlag_ParseAndToOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		args          []string
+		wantEnabled   bool
+		wantLogNonNil bool
+	}{
+		{
+			name:          "defaults are false",
+			args:          []string{"skipper"},
+			wantEnabled:   false,
+			wantLogNonNil: false,
+		},
+		{
+			name:          "normalize-path enabled without log",
+			args:          []string{"skipper", "-normalize-path"},
+			wantEnabled:   true,
+			wantLogNonNil: false,
+		},
+		{
+			name:          "normalize-path and normalize-path-log enabled",
+			args:          []string{"skipper", "-normalize-path", "-normalize-path-log"},
+			wantEnabled:   true,
+			wantLogNonNil: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := NewConfig()
+			if err := cfg.ParseArgs(tt.args[0], tt.args[1:]); err != nil {
+				t.Fatalf("ParseArgs failed: %v", err)
+			}
+
+			if cfg.PathPatch.Enabled != tt.wantEnabled {
+				t.Errorf("PathPatch.Enabled: got %v, want %v", cfg.PathPatch.Enabled, tt.wantEnabled)
+			}
+			if (cfg.PathPatch.Log != nil) != tt.wantLogNonNil {
+				t.Errorf("PathPatch.Log != nil: got %v, want %v", cfg.PathPatch.Log != nil, tt.wantLogNonNil)
+			}
+
+			opts := cfg.ToOptions()
+			if tt.wantEnabled && opts.CustomHttpHandlerWrap == nil {
+				t.Error("expected CustomHttpHandlerWrap to be set when normalize-path is enabled")
+			}
+		})
+	}
+}
