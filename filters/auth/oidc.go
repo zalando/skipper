@@ -114,6 +114,32 @@ type OidcOptions struct {
 	OpenTracingClientTraceByTag bool
 }
 
+// Variables so tests can shorten them.
+var (
+	oidcDiscoveryTimeout  = 10 * time.Second // per attempt
+	oidcDiscoveryAttempts = 3
+	oidcDiscoveryBackoff  = 500 * time.Millisecond
+)
+
+// discoverOidcProvider loads the OIDC configuration of the issuer. Every
+// attempt has a deadline, failed attempts are retried with a linear backoff.
+func discoverOidcProvider(issuer string) (*oidc.Provider, error) {
+	var err error
+	for i := 1; i <= oidcDiscoveryAttempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), oidcDiscoveryTimeout)
+		var p *oidc.Provider
+		p, err = oidc.NewProvider(ctx, issuer)
+		cancel()
+		if err == nil {
+			return p, nil
+		}
+		if i < oidcDiscoveryAttempts {
+			time.Sleep(time.Duration(i) * oidcDiscoveryBackoff)
+		}
+	}
+	return nil, err
+}
+
 const oidcSecretRefPrefix = "secretRef:"
 
 type (
@@ -222,7 +248,7 @@ func NewOAuthOidcAllClaims(secretsFile string, secretsRegistry secrets.Encrypter
 
 func (s *tokenOidcSpec) newProvider(ctx context.Context, issuerURL string) (*oidc.Provider, error) {
 	if s.options.OpenIDConfigCache == nil {
-		return oidc.NewProvider(ctx, issuerURL)
+		return discoverOidcProvider(issuerURL)
 	}
 
 	cfg, err := s.options.OpenIDConfigCache.get(issuerURL, TokenintrospectionOptions{
