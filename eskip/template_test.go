@@ -64,6 +64,77 @@ func TestTemplateGetter(t *testing.T) {
 	}})
 }
 
+type templateLookupContext struct {
+	*filtertest.Context
+	lookup func(string) string
+}
+
+func (c *templateLookupContext) LookupTemplate(name string) string { return c.lookup(name) }
+
+func TestTemplateApplyContextCustomLookup(t *testing.T) {
+	base := &filtertest.Context{
+		FRequest:  &http.Request{Header: http.Header{"X-Value": []string{"header"}}},
+		FResponse: &http.Response{Header: http.Header{"X-Value": []string{"response"}}},
+		FParams:   map[string]string{"known": "path", "custom.key": "", "request.header.X-Value": "path-header"},
+	}
+	var names []string
+	ctx := &templateLookupContext{Context: base, lookup: func(name string) string {
+		names = append(names, name)
+		if name == "custom.key" {
+			return "custom"
+		}
+		return ""
+	}}
+	result, ok := NewTemplate("${custom.key}/${known}/${request.header.X-Value}/${missing}").ApplyContext(ctx)
+	if result != "custom/path/header/" || ok {
+		t.Fatalf("unexpected result %q, resolved=%v", result, ok)
+	}
+	if len(names) != 2 || names[0] != "custom.key" || names[1] != "missing" {
+		t.Fatalf("unexpected lookup names: %#v", names)
+	}
+	for _, tc := range []struct {
+		text string
+		want string
+		ok   bool
+	}{
+		{text: "${request.header.X-Missing}"},
+		{text: "${response.header.X-Missing}"},
+		{text: "${response.header.X-Value}", want: "response", ok: true},
+	} {
+		result, ok = NewTemplate(tc.text).ApplyContext(ctx)
+		if result != tc.want || ok != tc.ok {
+			t.Errorf("%s: got %q, resolved=%v", tc.text, result, ok)
+		}
+		if len(names) != 2 {
+			t.Fatalf("lookup called for a built-in value: %#v", names)
+		}
+	}
+	legacy := &filtertest.Context{FParams: map[string]string{"custom.key": "legacy"}}
+	result, ok = NewTemplate("${custom.key}").ApplyContext(legacy)
+	if result != "legacy" || !ok {
+		t.Fatalf("legacy context result %q, resolved=%v", result, ok)
+	}
+	empty := &templateLookupContext{Context: &filtertest.Context{}, lookup: func(string) string { return "" }}
+	result, ok = NewTemplate("${unknown}").ApplyContext(empty)
+	if result != "" || ok {
+		t.Fatalf("empty lookup result %q, resolved=%v", result, ok)
+	}
+}
+
+func TestTemplateApplyContextFallback(t *testing.T) {
+	for _, key := range []string{"response.header.X-Value", "request.clientIP"} {
+		t.Run(key, func(t *testing.T) {
+			ctx := &templateLookupContext{
+				Context: &filtertest.Context{FRequest: &http.Request{RemoteAddr: "invalid"}},
+				lookup:  func(name string) string { return name },
+			}
+			if value, ok := NewTemplate("${" + key + "}").ApplyContext(ctx); value != key || !ok {
+				t.Fatalf("got %q, resolved=%v", value, ok)
+			}
+		})
+	}
+}
+
 func TestTemplateApplyContext(t *testing.T) {
 	parseUrl := func(s string) *url.URL {
 		u, err := url.Parse(s)

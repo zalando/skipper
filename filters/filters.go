@@ -41,6 +41,11 @@ const (
 	BackendSkipTLSVerify = "backend:skip-tls-verify"
 )
 
+// TemplateLookup resolves a full placeholder name using the current filter context.
+// An empty result is treated as missing. Calls may run concurrently for different
+// requests, so implementations must synchronize access to shared mutable state.
+type TemplateLookup func(FilterContext, string) string
+
 // FilterContext object providing state and information that is unique to a request.
 type FilterContext interface {
 	// The response writer object belonging to the incoming request. Used by
