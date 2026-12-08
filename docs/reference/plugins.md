@@ -39,7 +39,7 @@ There are some pitfalls:
 
 * packages which are shared between skipper and the plugin **must not** be in
   a `vendor/` directory; otherwise, the plugin will fail to load or in some
-  cases give wrong results (e.g. an opentracing span cannot be found in the
+  cases give wrong results (e.g. an OTel span cannot be found in the
   context even if it is present). This also means:
   Do not vendor skipper in a plugin repo...
 * plugins must be rebuilt when skipper is rebuilt
@@ -296,7 +296,7 @@ import (
 	"strconv"
 	"strings"
 
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
 	maxminddb "github.com/oschwald/maxminddb-golang"
 
 	"github.com/zalando/skipper/filters"
@@ -415,7 +415,7 @@ func (g *geoip) Request(c filters.FilterContext) {
 func (g *geoip) Response(c filters.FilterContext) {}
 
 func (g *geoip) Match(r *http.Request) bool {
-	span := ot.SpanFromContext(r.Context())
+	span := trace.SpanFromContext(r.Context())
 	if span != nil {
 		span.LogKV("GeoIP", "start")
 	}
@@ -427,45 +427,5 @@ func (g *geoip) Match(r *http.Request) bool {
 		span.LogKV("GeoIP", code)
 	}
 	return ok
-}
-```
-
-## OpenTracing plugins
-
-The tracers, except for `noop`, are built as Go Plugins. A tracing plugin can
-be loaded with `-opentracing NAME` as parameter to skipper.
-
-Implementations of OpenTracing API can be found in the
-https://github.com/skipper-plugins/opentracing repository.
-
-All plugins must have a function named `InitTracer` with the following signature
-
-    func([]string) (opentracing.Tracer, error)
-
-The parameters passed are all arguments for the plugin, i.e. everything after the first
-word from skipper's -opentracing parameter. E.g. when the -opentracing parameter is
-`mytracer foo=bar token=xxx somename=bla:3` the "mytracer" plugin will receive
-
-    []string{"foo=bar", "token=xxx", "somename=bla:3"}
-
-as arguments.
-
-The tracer plugin implementation is responsible to parse the received arguments.
-
-An example plugin looks like
-```go
-package main
-
-import (
-     basic "github.com/opentracing/basictracer-go"
-     opentracing "github.com/opentracing/opentracing-go"
-)
-
-func InitTracer(opts []string) (opentracing.Tracer, error) {
-     return basic.NewTracerWithOptions(basic.Options{
-         Recorder:       basic.NewInMemoryRecorder(),
-         ShouldSample:   func(traceID uint64) bool { return traceID%64 == 0 },
-         MaxLogsPerSpan: 25,
-     }), nil
 }
 ```
