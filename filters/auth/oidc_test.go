@@ -2099,3 +2099,55 @@ func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
 		t.Fatal("CreateFilter did not return after the discovery timeout")
 	}
 }
+
+func TestDiscoverOidcProviderDefaultsForNonPositiveOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		opts       OidcOptions
+		wantCalls  int32
+		minElapsed time.Duration
+	}{
+		{
+			name:      "zero retries means 3 attempts",
+			opts:      OidcOptions{DiscoveryRetries: 0, DiscoveryRetryBackoff: time.Millisecond},
+			wantCalls: 3,
+		},
+		{
+			name:      "negative retries means 3 attempts",
+			opts:      OidcOptions{DiscoveryRetries: -1, DiscoveryRetryBackoff: time.Millisecond},
+			wantCalls: 3,
+		},
+		{
+			name:       "zero backoff means 500ms",
+			opts:       OidcOptions{DiscoveryRetries: 2},
+			wantCalls:  2,
+			minElapsed: 500 * time.Millisecond,
+		},
+		{
+			name:       "negative backoff means 500ms",
+			opts:       OidcOptions{DiscoveryRetries: 2, DiscoveryRetryBackoff: -time.Second},
+			wantCalls:  2,
+			minElapsed: 500 * time.Millisecond,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+
+			start := time.Now()
+			if _, err := discoverOidcProvider(srv.URL, tt.opts); err == nil {
+				t.Fatal("expected discovery to fail")
+			}
+			if got := calls.Load(); got != tt.wantCalls {
+				t.Errorf("attempts: got %d, want %d", got, tt.wantCalls)
+			}
+			if elapsed := time.Since(start); elapsed < tt.minElapsed {
+				t.Errorf("elapsed %v, want at least %v", elapsed, tt.minElapsed)
+			}
+		})
+	}
+}

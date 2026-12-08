@@ -132,6 +132,9 @@ func defaultConfig(with func(*Config)) *Config {
 		OidcDistributedClaimsTimeout:            2 * time.Second,
 		OIDCCookieValidity:                      time.Hour,
 		OIDCCookieRemoveSubdomains:              1,
+		OidcDiscoveryTimeout:                    10 * time.Second,
+		OidcDiscoveryRetries:                    3,
+		OidcDiscoveryRetryBackoff:               500 * time.Millisecond,
 		CredentialPaths:                         commaListFlag(),
 		CredentialsUpdateInterval:               10 * time.Minute,
 		ValidationWebhookAddress:                ":9000",
@@ -929,5 +932,24 @@ func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
 				t.Error("expected CustomHttpHandlerWrap to be set when normalize-path is enabled")
 			}
 		})
+	}
+}
+
+func TestOidcDiscoveryFlags_ParseAndToOptions(t *testing.T) {
+	cfg := NewConfig()
+	args := []string{"-oidc-discovery-timeout=7s", "-oidc-discovery-retries=5", "-oidc-discovery-retry-backoff=1s"}
+	if err := cfg.ParseArgs("skipper", args); err != nil {
+		t.Fatalf("ParseArgs failed: %v", err)
+	}
+
+	opts := cfg.ToOptions()
+	if opts.OIDCDiscoveryTimeout != 7*time.Second {
+		t.Errorf("OIDCDiscoveryTimeout: got %v, want 7s", opts.OIDCDiscoveryTimeout)
+	}
+	if opts.OIDCDiscoveryRetries != 5 {
+		t.Errorf("OIDCDiscoveryRetries: got %v, want 5", opts.OIDCDiscoveryRetries)
+	}
+	if opts.OIDCDiscoveryRetryBackoff != time.Second {
+		t.Errorf("OIDCDiscoveryRetryBackoff: got %v, want 1s", opts.OIDCDiscoveryRetryBackoff)
 	}
 }

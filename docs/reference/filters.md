@@ -2268,6 +2268,9 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout of a single OIDC discovery request to the provider. Default: `10s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-retries` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-retries=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oauthOidcAnyClaims
 
@@ -2298,6 +2301,9 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout of a single OIDC discovery request to the provider. Default: `10s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-retries` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-retries=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oauthOidcAnyClaimsDropRegexp
 
@@ -2373,6 +2379,9 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout of a single OIDC discovery request to the provider. Default: `10s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-retries` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-retries=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oidcClaimsQuery
 
