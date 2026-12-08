@@ -223,12 +223,6 @@ Proxy-level config (`TLSClientAuth`) requesting or requiring client certificates
 **Outbound mTLS to Backends**:
 Proxy-level config (`EnableMTLS`) presenting a client certificate when connecting to upstream backends, with hot cert rotation.
 
-## Authentication
-
-**OIDC Session Cookie**:
-The encrypted cookie in which the oauthOidc* filters keep the verified ID token claims after login. It is valid until the ID token `exp` claim; an expired one is treated like a missing login.
-_Avoid_: oidc token cookie, auth cookie
-
 ## Kubernetes Integration
 
 **Ingress**:
