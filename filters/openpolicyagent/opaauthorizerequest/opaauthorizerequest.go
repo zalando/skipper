@@ -13,6 +13,8 @@ import (
 
 	ext_authz_v3_core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/zalando/skipper/filters"
 	"gopkg.in/yaml.v2"
 
@@ -106,7 +108,7 @@ func (f *opaAuthorizeRequestFilter) Request(fc filters.FilterContext) {
 	pprof.SetGoroutineLabels(labelCtx)
 
 	span, ctx := f.opa.StartSpanFromContext(labelCtx)
-	defer span.Finish()
+	defer span.End()
 
 	if !f.opa.Healthy() {
 		f.opa.HandleInstanceNotReadyError(fc, span, !f.opa.EnvoyPluginConfig().DryRun)
@@ -170,7 +172,7 @@ func (f *opaAuthorizeRequestFilter) Request(fc filters.FilterContext) {
 		f.opa.HandleInvalidDecisionError(fc, span, result, err, !f.opa.EnvoyPluginConfig().DryRun)
 		return
 	}
-	span.SetTag("opa.decision.allowed", allowed)
+	span.SetAttributes(attribute.Bool("opa.decision.allowed", allowed))
 	if !allowed {
 		pprof.SetGoroutineLabels(pprof.WithLabels(labelCtx, pprof.Labels("opa.decision", "deny")))
 		fc.Metrics().IncCounter(f.opa.MetricsKey("decision.deny"))

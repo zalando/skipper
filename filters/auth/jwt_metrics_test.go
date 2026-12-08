@@ -16,10 +16,10 @@ import (
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/filters/filtertest"
 	"github.com/zalando/skipper/metrics/metricstest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 func TestJwtMetrics(t *testing.T) {
@@ -370,7 +370,8 @@ func TestJwtMetrics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &metricstest.MockMetrics{}
 			defer m.Close()
-			tracer := tracingtest.NewTracer()
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(t.Context())
 
 			fr := builtin.MakeRegistry()
 			fr.Register(auth.NewJwtMetrics())
@@ -382,7 +383,7 @@ func TestJwtMetrics(t *testing.T) {
 				Routes: eskip.MustParse(fmt.Sprintf(`* -> %s -> status(%d) -> <shunt>`, tc.filters, tc.status)),
 				ProxyParams: proxy.Params{
 					Metrics: m,
-					OpenTracing: &proxy.OpenTracingParams{
+					Tracing: &proxy.TracingParams{
 						Tracer:             tracer,
 						DisableFilterSpans: true,
 					},
@@ -399,13 +400,16 @@ func TestJwtMetrics(t *testing.T) {
 			resp.Body.Close()
 			require.Equal(t, tc.status, resp.StatusCode)
 
-			require.Equal(t, 1, len(tracer.FinishedSpans()))
+			spans := tracer.FinishedSpans()
+			require.Equal(t, 1, len(spans))
 
-			span := tracer.FinishedSpans()[0]
+			span := spans[0]
+			val, ok := oteltest.Attribute(&span, "jwt")
 			if tc.expectedTag == "" {
-				assert.Nil(t, span.Tag("jwt"))
+				assert.False(t, ok)
 			} else {
-				assert.Equal(t, tc.expectedTag, span.Tag("jwt"))
+				assert.True(t, ok)
+				assert.Equal(t, tc.expectedTag, val.AsString())
 			}
 
 			m.WithCounters(func(counters map[string]int64) {

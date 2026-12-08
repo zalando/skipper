@@ -359,7 +359,7 @@ type Ratelimit struct {
 }
 
 // Allow is used to get a decision if you should allow the call
-// with context, e.g. to support OpenTracing.
+// with context, e.g. to support OpenTelemetry tracing.
 func (l *Ratelimit) Allow(ctx context.Context, s string) bool {
 	if l == nil {
 		return true

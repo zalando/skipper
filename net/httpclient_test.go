@@ -2,6 +2,7 @@ package net
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -19,13 +20,15 @@ import (
 
 	"github.com/AlexanderYastrebov/noleak"
 	"github.com/google/go-cmp/cmp"
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/net/nettest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/secrets"
-	"github.com/zalando/skipper/tracing/tracers/basic"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 var testToken = []byte("mytoken1")
@@ -49,11 +52,8 @@ func (tsr *testSecretsReader) GetSecret(k string) ([]byte, bool) {
 }
 
 func TestClient(t *testing.T) {
-	tracer, err := basic.InitTracer([]string{"recorder=in-memory"})
-	if err != nil {
-		t.Fatalf("Failed to get a tracer: %v", err)
-	}
-	defer tracer.Close()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	for _, tt := range []struct {
 		name      string
@@ -75,16 +75,18 @@ func TestClient(t *testing.T) {
 		{
 			name: "With tracer",
 			options: Options{
-				Tracer: tracer,
+				Tracer:     tracer,
+				Propagator: propagation.TraceContext{},
 			},
 			wantErr: false,
 		},
 		{
 			name: "With tracer and span name",
 			options: Options{
-				Tracer:                  tracer,
-				OpentracingComponentTag: "mytag",
-				OpentracingSpanName:     "foo",
+				Tracer:              tracer,
+				Propagator:          propagation.TraceContext{},
+				TracingComponentTag: "mytag",
+				TracingSpanName:     "foo",
 			},
 			wantErr: false,
 		},
@@ -136,11 +138,9 @@ func TestClient(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := startTestServer(func(r *http.Request) {
-				if tt.options.OpentracingSpanName != "" && tt.options.Tracer != nil {
-					if r.Header.Get("Ot-Tracer-Sampled") == "" ||
-						r.Header.Get("Ot-Tracer-Traceid") == "" ||
-						r.Header.Get("Ot-Tracer-Spanid") == "" {
-						t.Errorf("One of the OT Tracer headers are missing: %v", r.Header)
+				if tt.options.TracingSpanName != "" && tt.options.Tracer != nil {
+					if r.Header.Get("Traceparent") == "" {
+						t.Errorf("Traceparent header is missing: %v", r.Header)
 					}
 				}
 
@@ -182,7 +182,7 @@ func TestClient(t *testing.T) {
 
 			u := "http://" + s.Listener.Addr().String() + "/"
 
-			_, err = cli.Get(u)
+			_, err := cli.Get(u)
 			if err != nil {
 				t.Errorf("Failed to do GET request error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -218,12 +218,10 @@ func TestClient(t *testing.T) {
 }
 
 func TestTransport(t *testing.T) {
-	mtracer := tracingtest.NewTracer()
-	tracer, err := basic.InitTracer(nil)
-	if err != nil {
-		t.Fatalf("Failed to get a tracer: %v", err)
-	}
-	defer tracer.Close()
+	mtracer := oteltest.NewTracer()
+	defer mtracer.Shutdown(context.Background())
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	for _, tt := range []struct {
 		name                 string
@@ -252,9 +250,10 @@ func TestTransport(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "With opentracing, should have opentracing headers",
+			name: "With tracing, should have traceparent header",
 			options: Options{
-				Tracer: tracer,
+				Tracer:     tracer,
+				Propagator: propagation.TraceContext{},
 			},
 			spanName: "myspan",
 			req:      httptest.NewRequest("GET", "http://example.com/", nil),
@@ -296,23 +295,21 @@ func TestTransport(t *testing.T) {
 			},
 		},
 		{
-			name: "With hooks and opentracing, should have request header and response changed",
+			name: "With hooks and tracing, should have request header and response changed",
 			options: Options{
 				Tracer: mtracer,
 				BeforeSend: func(req *http.Request) {
 					if req != nil {
-						if span := opentracing.SpanFromContext(req.Context()); span != nil {
-							span.SetTag(string(ext.PeerService), "my-app")
-							*req = *req.WithContext(opentracing.ContextWithSpan(req.Context(), span))
+						if span := trace.SpanFromContext(req.Context()); span.SpanContext().IsValid() {
+							span.SetAttributes(attribute.String("peer.service", "my-app"))
 							return
 						}
 					}
 				},
 				AfterResponse: func(rsp *http.Response, err error) {
 					if rsp != nil {
-						if span := opentracing.SpanFromContext(rsp.Request.Context()); span != nil {
-							span.SetTag("my.status", 255)
-							*rsp.Request = *rsp.Request.WithContext(opentracing.ContextWithSpan(rsp.Request.Context(), span))
+						if span := trace.SpanFromContext(rsp.Request.Context()); span.SpanContext().IsValid() {
+							span.SetAttributes(attribute.Int("my.status", 255))
 							return
 						}
 					}
@@ -322,20 +319,22 @@ func TestTransport(t *testing.T) {
 			req:      httptest.NewRequest("GET", "http://example.com/", nil),
 			wantErr:  false,
 			checkRequest: func(req *http.Request) error {
-				if span := opentracing.SpanFromContext(req.Context()); span != nil {
-					peerService := mtracer.FinishedSpans()[0].Tags()[string(ext.PeerService)]
-					if peerService != "my-app" {
-						return fmt.Errorf(`failed to get Tag %s value: "my-app", got %q`, ext.PeerService, peerService)
+				if span := trace.SpanFromContext(req.Context()); span.SpanContext().IsValid() {
+					finished := mtracer.FinishedSpans()
+					val, ok := oteltest.Attribute(&finished[0], "peer.service")
+					if !ok || val.AsString() != "my-app" {
+						return fmt.Errorf(`failed to get attribute "peer.service" value: "my-app", got %q`, val.AsString())
 					}
 					return nil
 				}
 				return fmt.Errorf("failed get span from request")
 			},
 			checkResponse: func(rsp *http.Response) error {
-				if span := opentracing.SpanFromContext(rsp.Request.Context()); span != nil {
-					status := mtracer.FinishedSpans()[0].Tags()["my.status"]
-					if status != 255 {
-						return fmt.Errorf(`failed to get Tag "my.status" value: "255", got %d`, status)
+				if span := trace.SpanFromContext(rsp.Request.Context()); span.SpanContext().IsValid() {
+					finished := mtracer.FinishedSpans()
+					val, ok := oteltest.Attribute(&finished[0], "my.status")
+					if !ok || val.AsInt64() != 255 {
+						return fmt.Errorf(`failed to get attribute "my.status" value: 255, got %d`, val.AsInt64())
 					}
 					return nil
 				}
@@ -355,10 +354,8 @@ func TestTransport(t *testing.T) {
 
 				if tt.spanName != "" {
 					if tt.options.Tracer == tracer {
-						if r.Header.Get("Ot-Tracer-Sampled") == "" ||
-							r.Header.Get("Ot-Tracer-Traceid") == "" ||
-							r.Header.Get("Ot-Tracer-Spanid") == "" {
-							t.Errorf("One of the OT Tracer headers are missing: %v", r.Header)
+						if r.Header.Get("Traceparent") == "" {
+							t.Errorf("Traceparent header is missing: %v", r.Header)
 						}
 					}
 				}
@@ -411,12 +408,13 @@ func TestTransport(t *testing.T) {
 }
 
 func TestTransportRoundTripHTTPDoByTag(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	s := startTestServer(func(*http.Request) {})
 	defer s.Close()
 
-	rt := NewTransport(Options{Tracer: tracer, OpentracingEventsByTag: true})
+	rt := NewTransport(Options{Tracer: tracer, TracingEventsByTag: true})
 	defer rt.Close()
 	rt = WithSpanName(rt, "myspan")
 
@@ -431,16 +429,17 @@ func TestTransportRoundTripHTTPDoByTag(t *testing.T) {
 		t.Fatal("span not found")
 	}
 
-	if _, ok := span.Tags()["http_do"]; !ok {
-		t.Errorf("expected http_do to be recorded as a span tag, tags: %v", span.Tags())
+	if _, ok := oteltest.Attribute(span, "http_do"); !ok {
+		t.Errorf("expected http_do to be recorded as a span attribute, attributes: %v", span.Attributes)
 	}
-	if hasLogField(span, "http_do") {
-		t.Errorf("expected no http_do log event when clientTraceByTag is enabled, logs: %v", span.Logs())
+	if hasEvent(span, "http_do") {
+		t.Errorf("expected no http_do event when clientTraceByTag is enabled, events: %v", span.Events)
 	}
 }
 
 func TestTransportRoundTripHTTPDoByEvent(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	s := startTestServer(func(*http.Request) {})
 	defer s.Close()
@@ -460,20 +459,18 @@ func TestTransportRoundTripHTTPDoByEvent(t *testing.T) {
 		t.Fatal("span not found")
 	}
 
-	if _, ok := span.Tags()["http_do"]; ok {
-		t.Errorf("expected no http_do span tag when clientTraceByTag is disabled, tags: %v", span.Tags())
+	if _, ok := oteltest.Attribute(span, "http_do"); ok {
+		t.Errorf("expected no http_do span attribute when clientTraceByTag is disabled, attributes: %v", span.Attributes)
 	}
-	if !hasLogField(span, "http_do") {
-		t.Errorf("expected http_do log events when clientTraceByTag is disabled, logs: %v", span.Logs())
+	if !hasEvent(span, "http_do") {
+		t.Errorf("expected http_do events when clientTraceByTag is disabled, events: %v", span.Events)
 	}
 }
 
-func hasLogField(span *tracingtest.MockSpan, key string) bool {
-	for _, record := range span.Logs() {
-		for _, field := range record.Fields {
-			if field.Key == key {
-				return true
-			}
+func hasEvent(span *tracetest.SpanStub, name string) bool {
+	for _, ev := range span.Events {
+		if ev.Name == name {
+			return true
 		}
 	}
 	return false
@@ -507,13 +504,14 @@ func TestClientClosesIdleConnections(t *testing.T) {
 }
 
 func TestClientOTSpan(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 	spanName := "foo"
 	componentTagValue := "my-component"
 	opt := Options{
-		Tracer:                  tracer,
-		OpentracingComponentTag: componentTagValue,
-		OpentracingSpanName:     spanName,
+		Tracer:              tracer,
+		TracingComponentTag: componentTagValue,
+		TracingSpanName:     spanName,
 	}
 	requestString := `{"foo": "bar", "int": 5}`
 	responseString := "Everything is fine"
@@ -565,17 +563,18 @@ func TestClientOTSpan(t *testing.T) {
 	verifyTagHasNonZeroValue(t, span, "connect")
 }
 
-func verifyTag(t *testing.T, span *tracingtest.MockSpan, name string, expected any) {
+func verifyTag(t *testing.T, span *tracetest.SpanStub, name string, expected string) {
 	t.Helper()
-	if got := span.Tag(name); got != expected {
-		t.Errorf("unexpected %q tag value: %q != %q", name, got, expected)
+	got, ok := oteltest.Attribute(span, name)
+	if !ok || got.AsString() != expected {
+		t.Errorf("unexpected %q attribute value: %q != %q", name, got.AsString(), expected)
 	}
 }
 
-func verifyTagHasNonZeroValue(t *testing.T, span *tracingtest.MockSpan, name string) {
+func verifyTagHasNonZeroValue(t *testing.T, span *tracetest.SpanStub, name string) {
 	t.Helper()
-	if got := span.Tag(name); got != nil && got != "" {
-		t.Errorf("unexpected %q tag value: %q", name, got)
+	if got, ok := oteltest.Attribute(span, name); ok && got.AsString() != "" {
+		t.Errorf("unexpected %q attribute value: %q", name, got.AsString())
 	}
 }
 

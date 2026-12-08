@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/net"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // OpenIDConfigCache shares successful discovery documents by exact issuer URL.
@@ -120,7 +120,7 @@ func (c *OpenIDConfigCache) clean() {
 
 func newOpenIDConfigClient(o TokenintrospectionOptions) *net.Client {
 	if o.Tracer == nil {
-		o.Tracer = opentracing.NoopTracer{}
+		o.Tracer = noop.NewTracerProvider().Tracer("")
 	}
 	if o.MaxIdleConns <= 0 {
 		o.MaxIdleConns = defaultMaxIdleConns
@@ -128,13 +128,13 @@ func newOpenIDConfigClient(o TokenintrospectionOptions) *net.Client {
 
 	timeout := o.openIDConfigTimeout()
 	return net.NewClient(net.Options{
-		Timeout:                 timeout,
-		ResponseHeaderTimeout:   timeout,
-		TLSHandshakeTimeout:     timeout,
-		MaxIdleConnsPerHost:     o.MaxIdleConns,
-		Tracer:                  o.Tracer,
-		OpentracingComponentTag: "skipper",
-		OpentracingSpanName:     openIDConfigSpanName,
-		OpentracingEventsByTag:  o.OpenTracingClientTraceByTag,
+		Timeout:               timeout,
+		ResponseHeaderTimeout: timeout,
+		TLSHandshakeTimeout:   timeout,
+		MaxIdleConnsPerHost:   o.MaxIdleConns,
+		Tracer:                o.Tracer,
+		TracingComponentTag:   "skipper",
+		TracingSpanName:       openIDConfigSpanName,
+		TracingEventsByTag:    o.TracingClientTraceByTag,
 	})
 }

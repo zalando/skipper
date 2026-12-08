@@ -23,11 +23,11 @@ import (
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/metrics/metricstest"
 	skipnet "github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
-	"github.com/zalando/skipper/tracing/tracingtest"
 	"golang.org/x/time/rate"
 )
 
@@ -638,7 +638,8 @@ func TestAdmissionControlCleanupMultipleFilters(t *testing.T) {
 }
 
 func TestAdmissionControlSetsSpansTags(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -672,7 +673,7 @@ func TestAdmissionControlSetsSpansTags(t *testing.T) {
 
 	proxy := proxytest.WithParamsAndRoutingOptions(fr,
 		proxy.Params{
-			OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+			Tracing: &proxy.TracingParams{Tracer: tracer},
 		},
 		routing.Options{
 			DataClients:    []routing.DataClient{dc},
@@ -696,29 +697,28 @@ func TestAdmissionControlSetsSpansTags(t *testing.T) {
 	acSpanFound := false
 	finishedSpans := tracer.FinishedSpans()
 	for _, span := range finishedSpans {
-		if span.OperationName == "admission_control" {
+		if span.Name == "admission_control" {
 			acSpanFound = true
-			tags := span.Tags()
 
-			duration, found := tags["admissionControl.duration"]
+			duration, found := oteltest.Attribute(&span, "admissionControl.duration")
 			assert.True(t, found)
-			assert.Equal(t, "10ms", duration)
+			assert.Equal(t, "10ms", duration.AsString())
 
-			windowSize, found := tags["admissionControl.windowSize"]
+			windowSize, found := oteltest.Attribute(&span, "admissionControl.windowSize")
 			assert.True(t, found)
-			assert.Equal(t, 5, windowSize)
+			assert.Equal(t, int64(5), windowSize.AsInt64())
 
-			group, found := tags["admissionControl.group"]
+			group, found := oteltest.Attribute(&span, "admissionControl.group")
 			assert.True(t, found)
-			assert.Equal(t, "testmetric", group)
+			assert.Equal(t, "testmetric", group.AsString())
 
-			mode, found := tags["admissionControl.mode"]
+			mode, found := oteltest.Attribute(&span, "admissionControl.mode")
 			assert.True(t, found)
-			assert.Equal(t, "active", mode)
+			assert.Equal(t, "active", mode.AsString())
 
-			mode, found = tags["mode"]
+			mode, found = oteltest.Attribute(&span, "mode")
 			assert.True(t, found)
-			assert.Equal(t, "active", mode)
+			assert.Equal(t, "active", mode.AsString())
 		}
 	}
 	assert.True(t, acSpanFound)

@@ -7,25 +7,28 @@ import (
 	"net/http"
 
 	"github.com/open-policy-agent/opa-envoy-plugin/envoyauth"
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/filters"
 )
 
-func (opa *OpenPolicyAgentInstance) ServeInvalidDecisionError(fc filters.FilterContext, span opentracing.Span, result *envoyauth.EvalResult, err error) {
+func (opa *OpenPolicyAgentInstance) ServeInvalidDecisionError(fc filters.FilterContext, span trace.Span, result *envoyauth.EvalResult, err error) {
 	opa.HandleInvalidDecisionError(fc, span, result, err, true)
 }
 
-func (opa *OpenPolicyAgentInstance) HandleInvalidDecisionError(fc filters.FilterContext, span opentracing.Span, result *envoyauth.EvalResult, err error, serve bool) {
+func (opa *OpenPolicyAgentInstance) HandleInvalidDecisionError(fc filters.FilterContext, span trace.Span, result *envoyauth.EvalResult, err error, serve bool) {
 	opa.HandleEvaluationError(fc, span, result, err, serve, http.StatusInternalServerError)
 }
 
-func (opa *OpenPolicyAgentInstance) HandleInstanceNotReadyError(fc filters.FilterContext, span opentracing.Span, serve bool) {
-	span.SetTag("error", true)
+func (opa *OpenPolicyAgentInstance) HandleInstanceNotReadyError(fc filters.FilterContext, span trace.Span, serve bool) {
+	span.SetStatus(codes.Error, "Open Policy Agent instance is not ready yet")
+	span.SetAttributes(attribute.Bool("error", true))
 
-	span.LogKV(
-		"event", "error",
-		"message", "Open Policy Agent instance is not ready yet",
-	)
+	span.AddEvent("error", trace.WithAttributes(
+		attribute.String("message", "Open Policy Agent instance is not ready yet"),
+	))
 
 	opa.Logger().Info("Open Policy Agent instance is not ready yet, returning unavailable")
 
@@ -37,16 +40,16 @@ func (opa *OpenPolicyAgentInstance) HandleInstanceNotReadyError(fc filters.Filte
 	}
 }
 
-func (opa *OpenPolicyAgentInstance) HandleEvaluationError(fc filters.FilterContext, span opentracing.Span, result *envoyauth.EvalResult, err error, serve bool, status int) {
+func (opa *OpenPolicyAgentInstance) HandleEvaluationError(fc filters.FilterContext, span trace.Span, result *envoyauth.EvalResult, err error, serve bool, status int) {
 	fc.Metrics().IncCounter(opa.MetricsKey("decision.err"))
-	span.SetTag("error", true)
+	span.SetStatus(codes.Error, err.Error())
+	span.SetAttributes(attribute.Bool("error", true))
 
 	if result != nil {
-		span.LogKV(
-			"event", "error",
-			"opa.decision_id", result.DecisionID,
-			"message", err.Error(),
-		)
+		span.AddEvent("error", trace.WithAttributes(
+			attribute.String("opa.decision_id", result.DecisionID),
+			attribute.String("message", err.Error()),
+		))
 
 		opa.Logger().WithFields(map[string]any{
 			"decision":    result.Decision,
@@ -54,10 +57,9 @@ func (opa *OpenPolicyAgentInstance) HandleEvaluationError(fc filters.FilterConte
 			"decision_id": result.DecisionID,
 		}).Info("Rejecting request because of an invalid decision")
 	} else {
-		span.LogKV(
-			"event", "error",
-			"message", err.Error(),
-		)
+		span.AddEvent("error", trace.WithAttributes(
+			attribute.String("message", err.Error()),
+		))
 
 		opa.Logger().WithFields(map[string]any{
 			"err": err,
@@ -72,7 +74,7 @@ func (opa *OpenPolicyAgentInstance) HandleEvaluationError(fc filters.FilterConte
 	}
 }
 
-func (opa *OpenPolicyAgentInstance) ServeResponse(fc filters.FilterContext, span opentracing.Span, result *envoyauth.EvalResult) {
+func (opa *OpenPolicyAgentInstance) ServeResponse(fc filters.FilterContext, span trace.Span, result *envoyauth.EvalResult) {
 	resp := http.Response{}
 
 	var err error

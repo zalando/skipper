@@ -5,10 +5,12 @@ FilterContext interfaces used during tests.
 package filtertest
 
 import (
+	"context"
 	"net/http"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -33,7 +35,8 @@ type Context struct {
 	FBackendUrl         string
 	FOutgoingHost       string
 	FMetrics            filters.Metrics
-	FTracer             opentracing.Tracer
+	FTracer             trace.Tracer
+	FParentSpan         trace.Span
 	FRouteId            string
 }
 
@@ -59,15 +62,18 @@ func (fc *Context) ResponseController() *http.ResponseController {
 	return http.NewResponseController(fc.FResponseWriter)
 }
 
-func (fc *Context) Tracer() opentracing.Tracer {
+func (fc *Context) Tracer() trace.Tracer {
 	if fc.FTracer != nil {
 		return fc.FTracer
 	}
-	return &opentracing.NoopTracer{}
+	return noop.NewTracerProvider().Tracer("")
 }
 
-func (fc *Context) ParentSpan() opentracing.Span {
-	return opentracing.StartSpan("test_span")
+func (fc *Context) ParentSpan() trace.Span {
+	if fc.FParentSpan != nil {
+		return fc.FParentSpan
+	}
+	return trace.SpanFromContext(context.Background())
 }
 
 func (fc *Context) Logger() filters.FilterContextLogger {

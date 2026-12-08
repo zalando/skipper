@@ -8,11 +8,12 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/config"
 	"github.com/open-policy-agent/opa/v1/plugins"
-	"github.com/opentracing/opentracing-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 type MockTransport struct {
@@ -25,12 +26,13 @@ func (t *MockTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestTracingFactory(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	testCases := []struct {
 		name       string
 		req        *http.Request
-		tracer     opentracing.Tracer
+		tracer     trace.Tracer
 		parentSpan string
 		resp       *http.Response
 		resperr    error
@@ -106,17 +108,16 @@ func TestTracingFactory(t *testing.T) {
 				},
 			}))
 
-			var parentSpan opentracing.Span
+			var parentSpan trace.Span
 			if tc.parentSpan != "" {
-				parentSpan = tracer.StartSpan(tc.parentSpan)
-
-				ctx := opentracing.ContextWithSpan(context.Background(), parentSpan)
+				var ctx context.Context
+				ctx, parentSpan = tracer.Start(context.Background(), tc.parentSpan)
 				tc.req = tc.req.WithContext(ctx)
 			}
 
 			resp, err := tr.RoundTrip(tc.req)
 			if parentSpan != nil {
-				parentSpan.Finish()
+				parentSpan.End()
 			}
 
 			createdSpan := tracer.FindSpan("open-policy-agent.http")
@@ -125,25 +126,33 @@ func TestTracingFactory(t *testing.T) {
 			if tc.resperr == nil {
 				assert.NoError(t, err)
 				if tc.resp.StatusCode > 399 {
-					assert.Equal(t, true, createdSpan.Tag("error"), "Error tag was not set")
+					errVal, ok := oteltest.Attribute(createdSpan, "error")
+					assert.True(t, ok && errVal.AsBool(), "Error tag was not set")
 				}
 
-				assert.Equal(t, tc.resp.StatusCode, createdSpan.Tag(proxy.HTTPStatusCodeTag), "http status tag was not set")
+				statusVal, ok := oteltest.Attribute(createdSpan, proxy.HTTPStatusCodeTag)
+				assert.True(t, ok)
+				assert.Equal(t, int64(tc.resp.StatusCode), statusVal.AsInt64(), "http status tag was not set")
 			} else {
-				assert.Equal(t, true, createdSpan.Tag("error"), "Error tag was not set")
+				errVal, ok := oteltest.Attribute(createdSpan, "error")
+				assert.True(t, ok && errVal.AsBool(), "Error tag was not set")
 				assert.Equal(t, tc.resperr, err, "Error was not propagated")
 			}
 
 			assert.Equal(t, tc.resp, resp, "Response was not propagated")
 
-			assert.Equal(t, tc.req.Method, createdSpan.Tag("http.method"))
-			assert.Equal(t, tc.req.URL.String(), createdSpan.Tag("http.url"))
-			assert.Equal(t, tc.req.Host, createdSpan.Tag("hostname"))
-			assert.Equal(t, tc.req.URL.Path, createdSpan.Tag("http.path"))
-			assert.Equal(t, "skipper", createdSpan.Tag("component"))
-			assert.Equal(t, "client", createdSpan.Tag("span.kind"))
-			assert.Equal(t, "bundle", createdSpan.Tag("opa.bundle_name"))
-			assert.Equal(t, "value", createdSpan.Tag("opa.label.label"))
+			attrStr := func(key string) string {
+				v, _ := oteltest.Attribute(createdSpan, key)
+				return v.AsString()
+			}
+			assert.Equal(t, tc.req.Method, attrStr("http.method"))
+			assert.Equal(t, tc.req.URL.String(), attrStr("http.url"))
+			assert.Equal(t, tc.req.Host, attrStr("hostname"))
+			assert.Equal(t, tc.req.URL.Path, attrStr("http.path"))
+			assert.Equal(t, "skipper", attrStr("component"))
+			assert.Equal(t, trace.SpanKindClient, createdSpan.SpanKind)
+			assert.Equal(t, "bundle", attrStr("opa.bundle_name"))
+			assert.Equal(t, "value", attrStr("opa.label.label"))
 		})
 	}
 }

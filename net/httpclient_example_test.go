@@ -1,6 +1,7 @@
 package net_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,17 +18,18 @@ import (
 	"os"
 	"time"
 
-	"github.com/lightstep/lightstep-tracer-go"
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	"github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/secrets"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 func ExampleTransport() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 
 	cli := net.NewTransport(net.Options{
 		Tracer: tracer,
@@ -38,9 +40,7 @@ func ExampleTransport() {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -59,12 +59,12 @@ func ExampleTransport() {
 }
 
 func ExampleClient() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 
 	cli := net.NewClient(net.Options{
 		Tracer:                     tracer,
-		OpentracingComponentTag:    "testclient",
-		OpentracingSpanName:        "clientSpan",
+		TracingComponentTag:        "testclient",
+		TracingSpanName:            "clientSpan",
 		BearerTokenRefreshInterval: 10 * time.Second,
 		BearerTokenFile:            "/tmp/foo.token",
 		IdleConnTimeout:            2 * time.Second,
@@ -73,9 +73,7 @@ func ExampleClient() {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -93,7 +91,7 @@ func ExampleClient() {
 }
 
 func ExampleClient_withTransport() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 
 	d := stdlibnet.Dialer{
 		Timeout:   3 * time.Second,
@@ -107,8 +105,8 @@ func ExampleClient_withTransport() {
 			DialContext:     f,
 		},
 		Tracer:                     tracer,
-		OpentracingComponentTag:    "testclient",
-		OpentracingSpanName:        "clientSpan",
+		TracingComponentTag:        "testclient",
+		TracingSpanName:            "clientSpan",
 		BearerTokenRefreshInterval: 10 * time.Second,
 		BearerTokenFile:            "/tmp/foo.token",
 	})
@@ -117,9 +115,7 @@ func ExampleClient_withTransport() {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -137,7 +133,7 @@ func ExampleClient_withTransport() {
 }
 
 func ExampleClient_fileSecretsReader() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 
 	sp := secrets.NewSecretPaths(10 * time.Second)
 	if err := sp.Add("/tmp/bar.token"); err != nil {
@@ -145,19 +141,17 @@ func ExampleClient_fileSecretsReader() {
 	}
 
 	cli := net.NewClient(net.Options{
-		Tracer:                  tracer,
-		OpentracingComponentTag: "testclient",
-		OpentracingSpanName:     "clientSpan",
-		SecretsReader:           sp,
-		IdleConnTimeout:         2 * time.Second,
+		Tracer:              tracer,
+		TracingComponentTag: "testclient",
+		TracingSpanName:     "clientSpan",
+		SecretsReader:       sp,
+		IdleConnTimeout:     2 * time.Second,
 	})
 	defer cli.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -175,22 +169,20 @@ func ExampleClient_fileSecretsReader() {
 }
 
 func ExampleClient_staticSecret() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 	sec := []byte("mysecret")
 	cli := net.NewClient(net.Options{
-		Tracer:                  tracer,
-		OpentracingComponentTag: "testclient",
-		OpentracingSpanName:     "clientSpan",
-		SecretsReader:           secrets.StaticSecret(sec),
-		IdleConnTimeout:         2 * time.Second,
+		Tracer:              tracer,
+		TracingComponentTag: "testclient",
+		TracingSpanName:     "clientSpan",
+		SecretsReader:       secrets.StaticSecret(sec),
+		IdleConnTimeout:     2 * time.Second,
 	})
 	defer cli.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -208,20 +200,21 @@ func ExampleClient_staticSecret() {
 }
 
 type customTracer struct {
-	opentracing.Tracer
+	trace.Tracer
 }
 
-func (t *customTracer) StartSpan(operationName string, opts ...opentracing.StartSpanOption) opentracing.Span {
-	span := t.Tracer.StartSpan(operationName, opts...)
-	span.SetTag("customtag", "test")
-	return span
+func (t *customTracer) Start(ctx context.Context, spanName string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	ctx, span := t.Tracer.Start(ctx, spanName, opts...)
+	span.SetAttributes(attribute.String("customtag", "test"))
+	return ctx, span
 }
 
 func ExampleClient_customTracer() {
-	mockTracer := tracingtest.NewTracer()
+	mockTracer := oteltest.NewTracer()
+	defer mockTracer.Shutdown(context.Background())
 	cli := net.NewClient(net.Options{
-		Tracer:              &customTracer{mockTracer},
-		OpentracingSpanName: "clientSpan",
+		Tracer:          &customTracer{mockTracer},
+		TracingSpanName: "clientSpan",
 	})
 	defer cli.Close()
 
@@ -229,7 +222,9 @@ func ExampleClient_customTracer() {
 	defer srv.Close()
 
 	cli.Get("http://" + srv.Listener.Addr().String() + "/")
-	fmt.Printf("customtag: %s", mockTracer.FinishedSpans()[0].Tags()["customtag"])
+	spans := mockTracer.FinishedSpans()
+	val, _ := oteltest.Attribute(&spans[0], "customtag")
+	fmt.Printf("customtag: %s", val.AsString())
 
 	// Output:
 	// customtag: test
@@ -252,13 +247,13 @@ func (tsr *testSecretsReader) GetSecret(k string) ([]byte, bool) {
 }
 
 func ExampleClient_staticDelegateSecret() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 	sec := []byte("mysecret")
 
 	cli := net.NewClient(net.Options{
-		Tracer:                  tracer,
-		OpentracingComponentTag: "testclient",
-		OpentracingSpanName:     "clientSpan",
+		Tracer:              tracer,
+		TracingComponentTag: "testclient",
+		TracingSpanName:     "clientSpan",
 		SecretsReader: secrets.NewStaticDelegateSecret(
 			newTestSecretsReader(
 				map[string][]byte{
@@ -273,9 +268,7 @@ func ExampleClient_staticDelegateSecret() {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -293,13 +286,13 @@ func ExampleClient_staticDelegateSecret() {
 }
 
 func ExampleClient_hostSecret() {
-	tracer := lightstep.NewTracer(lightstep.Options{})
+	tracer := otel.Tracer("example")
 	sec := []byte("mysecret")
 
 	cli := net.NewClient(net.Options{
-		Tracer:                  tracer,
-		OpentracingComponentTag: "testclient",
-		OpentracingSpanName:     "clientSpan",
+		Tracer:              tracer,
+		TracingComponentTag: "testclient",
+		TracingSpanName:     "clientSpan",
 		SecretsReader: secrets.NewHostSecret(
 			newTestSecretsReader(
 				map[string][]byte{
@@ -316,9 +309,7 @@ func ExampleClient_hostSecret() {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Authorization: %s", r.Header.Get("Authorization"))
-		log.Printf("Ot-Tracer-Sampled: %s", r.Header.Get("Ot-Tracer-Sampled"))
-		log.Printf("Ot-Tracer-Traceid: %s", r.Header.Get("Ot-Tracer-Traceid"))
-		log.Printf("Ot-Tracer-Spanid: %s", r.Header.Get("Ot-Tracer-Spanid"))
+		log.Printf("Traceparent: %s", r.Header.Get("Traceparent"))
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -336,18 +327,19 @@ func ExampleClient_hostSecret() {
 }
 
 func ExampleClient_withBeforeSendHook() {
-	mockTracer := tracingtest.NewTracer()
+	mockTracer := oteltest.NewTracer()
+	defer mockTracer.Shutdown(context.Background())
 	peerService := "my-peer-service"
 	cli := net.NewClient(net.Options{
-		Tracer:                  &customTracer{mockTracer},
-		OpentracingComponentTag: "testclient",
-		OpentracingSpanName:     "clientSpan",
-		IdleConnTimeout:         2 * time.Second,
+		Tracer:              &customTracer{mockTracer},
+		TracingComponentTag: "testclient",
+		TracingSpanName:     "clientSpan",
+		IdleConnTimeout:     2 * time.Second,
 		BeforeSend: func(req *http.Request) {
 			req.Header.Set("X-Foo", "qux")
-			if span := opentracing.SpanFromContext(req.Context()); span != nil {
+			if span := trace.SpanFromContext(req.Context()); span.SpanContext().IsValid() {
 				logrus.Println("BeforeSend: found span")
-				span.SetTag(string(ext.PeerService), peerService)
+				span.SetAttributes(attribute.String("peer.service", peerService))
 			} else {
 				logrus.Println("BeforeSend: no span found")
 			}
@@ -362,7 +354,9 @@ func ExampleClient_withBeforeSendHook() {
 	defer srv.Close()
 
 	cli.Get("http://" + srv.Listener.Addr().String() + "/")
-	fmt.Printf("request tag %q set to %q", string(ext.PeerService), mockTracer.FinishedSpans()[0].Tags()[string(ext.PeerService)])
+	spans := mockTracer.FinishedSpans()
+	val, _ := oteltest.Attribute(&spans[0], "peer.service")
+	fmt.Printf("request tag %q set to %q", "peer.service", val.AsString())
 
 	// Output:
 	// X-Foo: qux
@@ -370,19 +364,20 @@ func ExampleClient_withBeforeSendHook() {
 }
 
 func ExampleClient_withAfterResponseHook() {
-	mockTracer := tracingtest.NewTracer()
+	mockTracer := oteltest.NewTracer()
+	defer mockTracer.Shutdown(context.Background())
 	cli := net.NewClient(net.Options{
 		Tracer:                     &customTracer{mockTracer},
-		OpentracingComponentTag:    "testclient",
-		OpentracingSpanName:        "clientSpan",
+		TracingComponentTag:        "testclient",
+		TracingSpanName:            "clientSpan",
 		BearerTokenRefreshInterval: 10 * time.Second,
 		BearerTokenFile:            "/tmp/foo.token",
 		IdleConnTimeout:            2 * time.Second,
 		AfterResponse: func(rsp *http.Response, err error) {
-			if span := opentracing.SpanFromContext(rsp.Request.Context()); span != nil {
-				span.SetTag("status.code", rsp.StatusCode)
+			if span := trace.SpanFromContext(rsp.Request.Context()); span.SpanContext().IsValid() {
+				span.SetAttributes(attribute.Int("status.code", rsp.StatusCode))
 				if err != nil {
-					span.SetTag("error", err.Error())
+					span.SetAttributes(attribute.String("error", err.Error()))
 				}
 			}
 			rsp.StatusCode = 255
@@ -401,7 +396,9 @@ func ExampleClient_withAfterResponseHook() {
 	}
 
 	fmt.Printf("response code: %d\n", rsp.StatusCode)
-	fmt.Printf("span status.code: %d", mockTracer.FinishedSpans()[0].Tags()["status.code"])
+	spans := mockTracer.FinishedSpans()
+	val, _ := oteltest.Attribute(&spans[0], "status.code")
+	fmt.Printf("span status.code: %d", val.AsInt64())
 
 	// Output:
 	// response code: 255

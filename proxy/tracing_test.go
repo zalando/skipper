@@ -12,18 +12,16 @@ import (
 	"testing"
 	"time"
 
-	ot "github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/mocktracer"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/otel/oteltest"
 	skpotel "github.com/zalando/skipper/predicates/otel"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing/tracingtest"
 	ottrace "go.opentelemetry.io/contrib/propagators/ot"
 	"go.opentelemetry.io/otel"
-	otBridge "go.opentelemetry.io/otel/bridge/opentracing"
 	"go.opentelemetry.io/otel/propagation"
 	oteltracesdk "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/stretchr/testify/assert"
@@ -32,10 +30,10 @@ import (
 
 func TestTracingIngressSpan(t *testing.T) {
 	s := startTestServer(nil, 0, func(r *http.Request) {
-		p := &mocktracer.TextMapPropagator{}
-		_, err := p.Extract(ot.HTTPHeadersCarrier(r.Header))
-		if err != nil {
-			t.Error(err)
+		p := propagation.TraceContext{}
+		ctx := p.Extract(stdcontext.Background(), propagation.HeaderCarrier(r.Header))
+		if !oteltrace.SpanContextFromContext(ctx).IsValid() {
+			t.Errorf("missing valid traceparent header: %v", r.Header)
 		}
 	})
 	defer s.Close()
@@ -43,9 +41,10 @@ func TestTracingIngressSpan(t *testing.T) {
 	routeID := "ingressRoute"
 	doc := fmt.Sprintf(`%s: Path("/hello") -> setPath("/bye") -> setQuery("void") -> "%s"`, routeID, s.URL)
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -78,17 +77,15 @@ func TestTracingIngressSpan(t *testing.T) {
 		t.Fatal("ingress span not found")
 	}
 
-	verifyTag(t, span, SpanKindTag, SpanKindServer)
+	assert.Equal(t, oteltrace.SpanKindServer, span.SpanKind)
 	verifyTag(t, span, ComponentTag, "skipper")
 	verifyTag(t, span, SkipperRouteIDTag, routeID)
-	// to save memory we dropped the URL tag from ingress span
-	//verifyTag(t, span, HTTPUrlTag, "/hello?world") // For server requests there is no scheme://host:port, see https://golang.org/pkg/net/http/#Request
 	verifyTag(t, span, HTTPMethodTag, "GET")
 	verifyTag(t, span, HostnameTag, "ingress.tracing.test")
 	verifyTag(t, span, HTTPPathTag, "/hello")
 	verifyTag(t, span, HTTPHostTag, ps.Listener.Addr().String())
 	verifyTag(t, span, FlowIDTag, "test-flow-id")
-	verifyTag(t, span, HTTPStatusCodeTag, uint16(200))
+	verifyTag(t, span, HTTPStatusCodeTag, int64(200))
 	verifyHasTag(t, span, HTTPRemoteIPTag)
 }
 
@@ -96,9 +93,10 @@ func TestTracingIngressSpanShunt(t *testing.T) {
 	routeID := "ingressShuntRoute"
 	doc := fmt.Sprintf(`%s: Path("/hello") -> setPath("/bye") -> setQuery("void") -> status(205) -> <shunt>`, routeID)
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -133,17 +131,15 @@ func TestTracingIngressSpanShunt(t *testing.T) {
 		t.Fatal("ingress span not found")
 	}
 
-	verifyTag(t, span, SpanKindTag, SpanKindServer)
+	assert.Equal(t, oteltrace.SpanKindServer, span.SpanKind)
 	verifyTag(t, span, ComponentTag, "skipper")
 	verifyTag(t, span, SkipperRouteIDTag, routeID)
-	// to save memory we dropped the URL tag from ingress span
-	//verifyTag(t, span, HTTPUrlTag, "/hello?world") // For server requests there is no scheme://host:port, see https://golang.org/pkg/net/http/#Request
 	verifyTag(t, span, HTTPMethodTag, "GET")
 	verifyTag(t, span, HostnameTag, "ingress-shunt.tracing.test")
 	verifyTag(t, span, HTTPPathTag, "/hello")
 	verifyTag(t, span, HTTPHostTag, ps.Listener.Addr().String())
 	verifyTag(t, span, FlowIDTag, "test-flow-id")
-	verifyTag(t, span, HTTPStatusCodeTag, uint16(205))
+	verifyTag(t, span, HTTPStatusCodeTag, int64(205))
 	verifyHasTag(t, span, HTTPRemoteIPTag)
 }
 
@@ -164,9 +160,10 @@ func TestTracingIngressSpanLoopback(t *testing.T) {
 %s: Path("/loop2") -> setPath("/loop1") -> tracingTag("tracing-tag", "%s") -> <loopback>;
 `, shuntRouteID, shuntRouteID, loop1RouteID, loop1RouteID, loop2RouteID, loop2RouteID)
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -201,14 +198,14 @@ func TestTracingIngressSpanLoopback(t *testing.T) {
 	if !ok {
 		t.Fatalf("span for route %q not found", loop2RouteID)
 	}
-	verifyTag(t, sp, HTTPStatusCodeTag, uint16(204))
+	verifyTag(t, sp, HTTPStatusCodeTag, int64(204))
 
 	for _, rid := range routeIDs {
 		span, ok := findSpanByRouteID(tracer, rid)
 		if !ok {
 			t.Fatalf("span for route %q not found", rid)
 		}
-		verifyTag(t, span, SpanKindTag, SpanKindServer)
+		assert.Equal(t, oteltrace.SpanKindServer, span.SpanKind)
 		verifyTag(t, span, ComponentTag, "skipper")
 		verifyTag(t, span, SkipperRouteIDTag, rid)
 		verifyTag(t, span, HTTPMethodTag, "GET")
@@ -233,9 +230,10 @@ func TestTracingSpanName(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	doc := fmt.Sprintf(`hello: Path("/hello") -> tracingSpanName("test-span") -> "%s"`, s.URL)
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -268,9 +266,10 @@ func TestTracingInitialSpanName(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	doc := fmt.Sprintf(`hello: Path("/hello") -> "%s"`, s.URL)
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer:      tracer,
 			InitialSpan: "test-initial-span",
 		},
@@ -293,21 +292,22 @@ func TestTracingInitialSpanName(t *testing.T) {
 
 func TestTracingProxySpan(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := &mocktracer.TextMapPropagator{}
-		_, err := p.Extract(ot.HTTPHeadersCarrier(r.Header))
-		if err != nil {
-			t.Error(err)
+		p := propagation.TraceContext{}
+		ctx := p.Extract(stdcontext.Background(), propagation.HeaderCarrier(r.Header))
+		if !oteltrace.SpanContextFromContext(ctx).IsValid() {
+			t.Errorf("missing valid traceparent header: %v", r.Header)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer s.Close()
 
 	doc := fmt.Sprintf(`hello: Path("/hello") -> setPath("/bye") -> setQuery("void") -> "%s"`, s.URL)
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 
 	t.Setenv("HOSTNAME", "proxy.tracing.test")
 
-	tp, err := newTestProxyWithParams(doc, Params{OpenTracing: &OpenTracingParams{Tracer: tracer}})
+	tp, err := newTestProxyWithParams(doc, Params{Tracing: &TracingParams{Tracer: tracer}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,38 +334,39 @@ func TestTracingProxySpan(t *testing.T) {
 
 	backendAddr := s.Listener.Addr().String()
 
-	verifyTag(t, span, SpanKindTag, SpanKindClient)
+	assert.Equal(t, oteltrace.SpanKindClient, span.SpanKind)
 	verifyTag(t, span, SkipperRouteIDTag, "hello")
 	verifyTag(t, span, ComponentTag, "skipper")
-	verifyTag(t, span, HTTPUrlTag, "http://"+backendAddr+"/bye") // proxy removes query
+	verifyTag(t, span, HTTPUrlTag, "http://"+backendAddr+"/bye")
 	verifyTag(t, span, NetworkPeerAddressTag, backendAddr)
 	verifyTag(t, span, HTTPMethodTag, "GET")
 	verifyTag(t, span, HostnameTag, "proxy.tracing.test")
 	verifyTag(t, span, HTTPPathTag, "/bye")
 	verifyTag(t, span, HTTPHostTag, backendAddr)
 	verifyTag(t, span, FlowIDTag, "test-flow-id")
-	verifyTag(t, span, HTTPStatusCodeTag, uint16(204))
+	verifyTag(t, span, HTTPStatusCodeTag, int64(204))
 	verifyNoTag(t, span, HTTPRemoteIPTag)
 }
 
 func TestTracingProxySpanClientTracingTags(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := &mocktracer.TextMapPropagator{}
-		_, err := p.Extract(ot.HTTPHeadersCarrier(r.Header))
-		if err != nil {
-			t.Error(err)
+		p := propagation.TraceContext{}
+		ctx := p.Extract(stdcontext.Background(), propagation.HeaderCarrier(r.Header))
+		if !oteltrace.SpanContextFromContext(ctx).IsValid() {
+			t.Errorf("missing valid traceparent header: %v", r.Header)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer s.Close()
 
 	doc := fmt.Sprintf(`hello: Path("/hello") -> setPath("/bye") -> setQuery("void") -> "%s"`, s.URL)
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 
 	t.Setenv("HOSTNAME", "proxy.tracing.test")
 
 	tp, err := newTestProxyWithParams(doc, Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer:           tracer,
 			ClientTraceByTag: true,
 		},
@@ -396,17 +397,17 @@ func TestTracingProxySpanClientTracingTags(t *testing.T) {
 
 	backendAddr := s.Listener.Addr().String()
 
-	verifyTag(t, span, SpanKindTag, SpanKindClient)
+	assert.Equal(t, oteltrace.SpanKindClient, span.SpanKind)
 	verifyTag(t, span, SkipperRouteIDTag, "hello")
 	verifyTag(t, span, ComponentTag, "skipper")
-	verifyTag(t, span, HTTPUrlTag, "http://"+backendAddr+"/bye") // proxy removes query
+	verifyTag(t, span, HTTPUrlTag, "http://"+backendAddr+"/bye")
 	verifyTag(t, span, NetworkPeerAddressTag, backendAddr)
 	verifyTag(t, span, HTTPMethodTag, "GET")
 	verifyTag(t, span, HostnameTag, "proxy.tracing.test")
 	verifyTag(t, span, HTTPPathTag, "/bye")
 	verifyTag(t, span, HTTPHostTag, backendAddr)
 	verifyTag(t, span, FlowIDTag, "test-flow-id")
-	verifyTag(t, span, HTTPStatusCodeTag, uint16(204))
+	verifyTag(t, span, HTTPStatusCodeTag, int64(204))
 	verifyNoTag(t, span, HTTPRemoteIPTag)
 
 	verifyNoTag(t, span, ClientTraceGot100Continue)
@@ -448,8 +449,9 @@ func TestTracingProxySpanWithRetry(t *testing.T) {
 
 	const docFmt = `r: * -> <roundRobin, "%s", "%s">;`
 	doc := fmt.Sprintf(docFmt, s0.URL, s1.URL)
-	tracer := tracingtest.NewTracer()
-	tp, err := newTestProxyWithParams(doc, Params{OpenTracing: &OpenTracingParams{Tracer: tracer}})
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tp, err := newTestProxyWithParams(doc, Params{Tracing: &TracingParams{Tracer: tracer}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,9 +466,9 @@ func TestTracingProxySpanWithRetry(t *testing.T) {
 
 		tp.proxy.ServeHTTP(httptest.NewRecorder(), req)
 
-		var proxySpans []*tracingtest.MockSpan
+		var proxySpans []tracetest.SpanStub
 		for _, span := range tracer.FinishedSpans() {
-			if span.OperationName == "proxy" {
+			if span.Name == "proxy" {
 				proxySpans = append(proxySpans, span)
 			}
 		}
@@ -477,7 +479,7 @@ func TestTracingProxySpanWithRetry(t *testing.T) {
 		}
 
 		for _, s := range proxySpans {
-			if s.FinishTime.Sub(s.StartTime) >= responseStreamDelay {
+			if s.EndTime.Sub(s.StartTime) >= responseStreamDelay {
 				return true
 			}
 		}
@@ -496,7 +498,6 @@ func TestTracingProxySpanWithRetry(t *testing.T) {
 }
 
 func TestTracingProxySpanWithTeeLoopbackFilter(t *testing.T) {
-	// shadow backend server for shadow traffic, if shunt backend is used proxy span will be nil
 	sb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("Hello! I'm shadow backend!"))
@@ -508,9 +509,10 @@ main: Path("/main") -> teeLoopback("shadow-main") -> inlineContent("<h1>Hello! I
 shadow: Path("/main") && Tee("shadow-main") && Weight(2) -> "%s";
 `, sb.URL)
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -541,25 +543,23 @@ shadow: Path("/main") && Tee("shadow-main") && Weight(2) -> "%s";
 	io.Copy(io.Discard, rsp.Body)
 	t.Logf("got response %d", rsp.StatusCode)
 
-	// find the proxy span for the shadow route
-	var shadowProxySpan *tracingtest.MockSpan
+	var shadowProxySpan *tracetest.SpanStub
 	for _, s := range tracer.FinishedSpans() {
-		if s.OperationName == "proxy" && s.Tag(SkipperRouteIDTag) == "shadow" {
-			shadowProxySpan = s
+		rid, _ := oteltest.Attribute(&s, SkipperRouteIDTag)
+		if s.Name == "proxy" && rid.AsString() == "shadow" {
+			sCopy := s
+			shadowProxySpan = &sCopy
 			break
 		}
 	}
 	if shadowProxySpan == nil {
 		t.Fatal("proxy span for shadow route not found")
 	}
-	verifyTag(t, shadowProxySpan, HTTPStatusCodeTag, uint16(200))
+	verifyTag(t, shadowProxySpan, HTTPStatusCodeTag, int64(200))
 	verifyTag(t, shadowProxySpan, "shadow", "true")
 }
 
 func TestTracingProxySpanWithLoopbackIfStatusFilter(t *testing.T) {
-	// b: backend server that returns 404 to trigger loopbackIfStatus
-	// fb: fallback backend server for loopback request
-	// We cannot use shunt backends instead because in that case the proxy span will be nil
 	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte("Hello! I'm main backend!"))
@@ -576,9 +576,10 @@ main: Path("/main") -> loopbackIfStatus(404, "/fallback") -> "%s";
 fallback: Path("/fallback") -> "%s";
 `, b.URL, fb.URL)
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
-		OpenTracing: &OpenTracingParams{
+		Tracing: &TracingParams{
 			Tracer: tracer,
 		},
 		Flags: FlagsNone,
@@ -611,14 +612,15 @@ fallback: Path("/fallback") -> "%s";
 
 	pxSpanCount := 0
 	for _, s := range tracer.FinishedSpans() {
-		if s.OperationName == "proxy" {
+		if s.Name == "proxy" {
 			pxSpanCount++
-			verifyNoTag(t, s, "shadow")
-			if s.Tag(SkipperRouteIDTag) == "fallback" {
-				verifyTag(t, s, HTTPStatusCodeTag, uint16(200))
+			verifyNoTag(t, &s, "shadow")
+			rid, _ := oteltest.Attribute(&s, SkipperRouteIDTag)
+			if rid.AsString() == "fallback" {
+				verifyTag(t, &s, HTTPStatusCodeTag, int64(200))
 			}
-			if s.Tag(SkipperRouteIDTag) == "main" {
-				verifyTag(t, s, HTTPStatusCodeTag, uint16(404))
+			if rid.AsString() == "main" {
+				verifyTag(t, &s, HTTPStatusCodeTag, int64(404))
 			}
 		}
 	}
@@ -633,7 +635,7 @@ func TestProxyTracingDefaultOptions(t *testing.T) {
 		t.Errorf("did not set default options")
 	}
 
-	t2 := newProxyTracing(&OpenTracingParams{})
+	t2 := newProxyTracing(&TracingParams{})
 	if t2.tracer == nil || t2.initialOperationName == "" {
 		t.Errorf("did not set default options")
 	}
@@ -644,32 +646,33 @@ func TestFilterTracing(t *testing.T) {
 		name       string
 		operation  string
 		filters    []string
-		params     *OpenTracingParams
+		params     *TracingParams
 		expectLogs string
 	}{
 		{
 			name:       "enable log filter events",
 			operation:  "request_filters",
 			filters:    []string{"f1", "f2"},
-			params:     &OpenTracingParams{LogFilterEvents: true},
+			params:     &TracingParams{LogFilterEvents: true},
 			expectLogs: "f1: start, f1: end, f2: start, f2: end",
 		},
 		{
 			name:       "disable log filter events",
 			operation:  "request_filters",
 			filters:    []string{"f1", "f2"},
-			params:     &OpenTracingParams{LogFilterEvents: false},
+			params:     &TracingParams{LogFilterEvents: false},
 			expectLogs: "",
 		},
 		{
 			name:      "disable filter span (ignores log events)",
 			operation: "request_filters",
 			filters:   []string{"f1", "f2"},
-			params:    &OpenTracingParams{DisableFilterSpans: true, LogFilterEvents: true},
+			params:    &TracingParams{DisableFilterSpans: true, LogFilterEvents: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tracer := tracingtest.NewTracer()
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(stdcontext.Background())
 			tc.params.Tracer = tracer
 			tracing := newProxyTracing(tc.params)
 
@@ -693,26 +696,27 @@ func TestFilterTracing(t *testing.T) {
 			require.Len(t, spans, 1)
 
 			span := spans[0]
-			assert.Equal(t, span, ctx.parentSpan)
-			assert.Equal(t, tc.operation, span.OperationName)
-			assert.Equal(t, tc.expectLogs, spanLogs(span))
+			assert.Equal(t, span.SpanContext.SpanID(), ctx.parentSpan.SpanContext().SpanID())
+			assert.Equal(t, tc.operation, span.Name)
+			assert.Equal(t, tc.expectLogs, spanEvents(&span))
 		})
 	}
 }
 
-func spanLogs(span *tracingtest.MockSpan) string {
+func spanEvents(span *tracetest.SpanStub) string {
 	var logs []string
-	for _, e := range span.Logs() {
-		for _, f := range e.Fields {
-			logs = append(logs, fmt.Sprintf("%s: %s", f.Key, f.ValueString))
+	for _, e := range span.Events {
+		for _, a := range e.Attributes {
+			logs = append(logs, fmt.Sprintf("%s: %s", string(a.Key), a.Value.AsString()))
 		}
 	}
 	return strings.Join(logs, ", ")
 }
 
 func TestLogFilterEventsByTag(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:           tracer,
 		LogFilterEvents:  true,
 		ClientTraceByTag: true,
@@ -731,79 +735,82 @@ func TestLogFilterEventsByTag(t *testing.T) {
 	require.Len(t, spans, 1)
 	span := spans[0]
 
-	if len(span.Logs()) != 0 {
-		t.Errorf("expected no log events when clientTraceByTag is enabled, got: %d", len(span.Logs()))
+	if len(span.Events) != 0 {
+		t.Errorf("expected no events when clientTraceByTag is enabled, got: %d", len(span.Events))
 	}
 
-	tags := span.Tags()
 	for _, key := range []string{"f1" + FilterStartTagSuffix, "f1" + FilterEndTagSuffix, "f2" + FilterStartTagSuffix, "f2" + FilterEndTagSuffix} {
-		ts, ok := tags[key]
+		val, ok := oteltest.Attribute(&span, key)
 		if !ok {
-			t.Errorf("expected tag %q to be set", key)
+			t.Errorf("expected attribute %q to be set", key)
 			continue
 		}
-		if v, ok := ts.(int64); !ok || v <= 0 {
-			t.Errorf("expected tag %q to hold a positive timestamp, got: %v", key, ts)
+		if val.AsInt64() <= 0 {
+			t.Errorf("expected attribute %q to hold a positive timestamp, got: %v", key, val.AsInt64())
 		}
 	}
 }
 
 func TestEnabledLogStreamEvents(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:          tracer,
 		LogStreamEvents: true,
 	})
-	span := tracer.StartSpan("test")
-	defer span.Finish()
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.logStreamEvent(span, "test-filter", StartEvent)
 	tracing.logStreamEvent(span, "test-filter", EndEvent)
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	if len(mockSpan.Logs()) != 2 {
+	if len(recorded.Events) != 2 {
 		t.Errorf("filter lifecycle events were not logged although it was enabled")
 	}
 }
 
 func TestDisabledLogStreamEvents(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:          tracer,
 		LogStreamEvents: false,
 	})
-	span := tracer.StartSpan("test")
-	defer span.Finish()
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.logStreamEvent(span, "test-filter", StartEvent)
 	tracing.logStreamEvent(span, "test-filter", EndEvent)
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	if len(mockSpan.Logs()) != 0 {
+	if len(recorded.Events) != 0 {
 		t.Errorf("filter lifecycle events were logged although it was disabled")
 	}
 }
 
 func TestSetEnabledTags(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:      tracer,
 		ExcludeTags: []string{},
 	})
-	span := tracer.StartSpan("test")
-	defer span.Finish()
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.setTag(span, HTTPStatusCodeTag, 200)
 	tracing.setTag(span, ComponentTag, "skipper")
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	tags := mockSpan.Tags()
-
-	_, ok := tags[HTTPStatusCodeTag]
-	_, ok2 := tags[ComponentTag]
+	_, ok := oteltest.Attribute(recorded, HTTPStatusCodeTag)
+	_, ok2 := oteltest.Attribute(recorded, ComponentTag)
 
 	if !ok || !ok2 {
 		t.Errorf("could not set tags although they were not configured to be excluded")
@@ -811,27 +818,27 @@ func TestSetEnabledTags(t *testing.T) {
 }
 
 func TestSetDisabledTags(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer: tracer,
 		ExcludeTags: []string{
 			SkipperRouteIDTag,
 		},
 	})
-	span := tracer.StartSpan("test")
-	defer span.Finish()
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.setTag(span, HTTPStatusCodeTag, 200)
 	tracing.setTag(span, ComponentTag, "skipper")
 	tracing.setTag(span, SkipperRouteIDTag, "long_route_id")
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	tags := mockSpan.Tags()
-
-	_, ok := tags[HTTPStatusCodeTag]
-	_, ok2 := tags[ComponentTag]
-	_, ok3 := tags[SkipperRouteIDTag]
+	_, ok := oteltest.Attribute(recorded, HTTPStatusCodeTag)
+	_, ok2 := oteltest.Attribute(recorded, ComponentTag)
+	_, ok3 := oteltest.Attribute(recorded, SkipperRouteIDTag)
 
 	if !ok || !ok2 {
 		t.Errorf("could not set tags although they were not configured to be excluded")
@@ -843,75 +850,80 @@ func TestSetDisabledTags(t *testing.T) {
 }
 
 func TestLogEventWithEmptySpan(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer: tracer,
 	})
 
-	// should not panic
 	tracing.logEvent(nil, "test", StartEvent)
 	tracing.logEvent(nil, "test", EndEvent)
 }
 
 func TestLogErrorByTag(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:           tracer,
 		ClientTraceByTag: true,
 	})
-	span := tracer.StartSpan("test")
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.logError(span, BackendErrorTag, "backend down")
-	span.Finish()
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	if got := mockSpan.Tags()[BackendErrorTag]; got != "backend down" {
-		t.Errorf("expected error message as tag %q, got: %v", BackendErrorTag, got)
+	got, ok := oteltest.Attribute(recorded, BackendErrorTag)
+	if !ok || got.AsString() != "backend down" {
+		t.Errorf("expected error message as tag %q, got: %v", BackendErrorTag, got.AsString())
 	}
-	if len(mockSpan.Logs()) != 0 {
-		t.Errorf("expected no log events when clientTraceByTag is enabled, got: %d", len(mockSpan.Logs()))
+	if len(recorded.Events) != 0 {
+		t.Errorf("expected no events when clientTraceByTag is enabled, got: %d", len(recorded.Events))
 	}
 }
 
 func TestLogErrorByEvent(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer: tracer,
 	})
-	span := tracer.StartSpan("test")
+	_, span := tracer.Start(stdcontext.Background(), "test")
 
 	tracing.logError(span, BackendErrorTag, "backend down")
-	span.Finish()
+	span.End()
 
-	mockSpan := span.(*tracingtest.MockSpan)
+	recorded := tracer.FindSpan("test")
+	require.NotNil(t, recorded)
 
-	if _, ok := mockSpan.Tags()[BackendErrorTag]; ok {
+	if _, ok := oteltest.Attribute(recorded, BackendErrorTag); ok {
 		t.Errorf("expected no error tag when clientTraceByTag is disabled")
 	}
-	if len(mockSpan.Logs()) != 1 {
-		t.Fatalf("expected one error log event, got: %d", len(mockSpan.Logs()))
+	if len(recorded.Events) != 1 {
+		t.Fatalf("expected one error event, got: %d", len(recorded.Events))
 	}
 }
 
 func TestLogErrorWithEmptySpan(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer:           tracer,
 		ClientTraceByTag: true,
 	})
 
-	// should not panic
 	tracing.logError(nil, BackendErrorTag, "backend down")
 }
 
 func TestSetTagWithEmptySpan(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	tracing := newProxyTracing(&OpenTracingParams{
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+	tracing := newProxyTracing(&TracingParams{
 		Tracer: tracer,
 	})
 
-	// should not panic
 	tracing.setTag(nil, "test", "val")
 }
 
@@ -950,9 +962,10 @@ func TestOTelBaggagePredicateWithIncomingHeader(t *testing.T) {
 matched:  OTelBaggage("baggage_key", "sub_key=sub_value") -> "%s";
 `, backend.URL)
 
-		tracer := tracingtest.NewTracer()
+		tracer := oteltest.NewTracer()
+		defer tracer.Shutdown(stdcontext.Background())
 		tp, err := newTestProxyWithPredicatesAndParams([]routing.PredicateSpec{skpotel.NewBaggage()}, doc, Params{
-			OpenTracing: &OpenTracingParams{
+			Tracing: &TracingParams{
 				Tracer: tracer,
 			},
 		})
@@ -979,9 +992,6 @@ matched:  OTelBaggage("baggage_key", "sub_key=sub_value") -> "%s";
 	}
 }
 
-// otelBaggageResponseCode builds a one-route test proxy for the OTelBaggage
-// predicate, sends a request with headers set by setHeaders and returns the
-// response status code.
 func otelBaggageResponseCode(t *testing.T, params Params, doc func(backendURL string) string, setHeaders func(h http.Header)) int {
 	t.Helper()
 
@@ -1083,27 +1093,25 @@ func TestOTelBaggagePredicateWithOTELPropagators(t *testing.T) {
 				t.Setenv("OTEL_PROPAGATORS", tc.otelPropagators)
 			}
 
-			params := Params{OpenTracing: &OpenTracingParams{Tracer: tracingtest.NewTracer()}}
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(stdcontext.Background())
+			params := Params{Tracing: &TracingParams{Tracer: tracer}}
 			code := otelBaggageResponseCode(t, params, otelBaggageDoc("baggage_key", "sub_value"), tc.setHeaders)
 			assert.Equal(t, tc.expectedResponseCode, code)
 		})
 	}
 }
 
-// With a BridgeTracer (OpenTelemetry configured via sotel.Init), OTelBaggage
-// reads the globally configured propagator (the "propagators" option or
-// OTEL_PROPAGATORS, via sotel.Init) instead of reading OTEL_PROPAGATORS
-// itself.
-func TestOTelBaggagePredicateWithBridgeTracerPropagator(t *testing.T) {
+func TestOTelBaggagePredicateWithConfiguredPropagator(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
-		globalPropagator     propagation.TextMapPropagator
+		propagator           propagation.TextMapPropagator
 		setHeaders           func(h http.Header)
 		expectedResponseCode int
 	}{
 		{
-			name:             "global propagator set to ottrace",
-			globalPropagator: ottrace.OT{},
+			name:       "propagator set to ottrace",
+			propagator: ottrace.OT{},
 			setHeaders: func(h http.Header) {
 				h.Set("ot-tracer-traceid", "0000000000000001")
 				h.Set("ot-tracer-spanid", "0000000000000001")
@@ -1113,16 +1121,16 @@ func TestOTelBaggagePredicateWithBridgeTracerPropagator(t *testing.T) {
 			expectedResponseCode: http.StatusOK,
 		},
 		{
-			name:             "global propagator set to tracecontext and baggage",
-			globalPropagator: propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
+			name:       "propagator set to tracecontext and baggage",
+			propagator: propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
 			setHeaders: func(h http.Header) {
 				h.Set("baggage", "baggage_key=sub_value")
 			},
 			expectedResponseCode: http.StatusOK,
 		},
 		{
-			name:             "empty global propagator",
-			globalPropagator: propagation.NewCompositeTextMapPropagator(),
+			name:       "empty propagator",
+			propagator: propagation.NewCompositeTextMapPropagator(),
 			setHeaders: func(h http.Header) {
 				h.Set("baggage", "baggage_key=sub_value")
 			},
@@ -1130,15 +1138,13 @@ func TestOTelBaggagePredicateWithBridgeTracerPropagator(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			previous := otel.GetTextMapPropagator()
-			otel.SetTextMapPropagator(tc.globalPropagator)
-			t.Cleanup(func() { otel.SetTextMapPropagator(previous) })
-
 			otelTracerProvider := oteltracesdk.NewTracerProvider()
 			defer otelTracerProvider.Shutdown(stdcontext.Background())
-			bridgeTracer, _ := otBridge.NewTracerPair(otelTracerProvider.Tracer("test"))
 
-			params := Params{OpenTracing: &OpenTracingParams{Tracer: bridgeTracer}}
+			params := Params{Tracing: &TracingParams{
+				Tracer:     otelTracerProvider.Tracer("test"),
+				Propagator: tc.propagator,
+			}}
 			code := otelBaggageResponseCode(t, params, otelBaggageDoc("baggage_key", "sub_value"), tc.setHeaders)
 			assert.Equal(t, tc.expectedResponseCode, code)
 		})
@@ -1216,7 +1222,9 @@ func TestOTelBaggagePredicateWithConflictingFormats(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			params := Params{OpenTracing: &OpenTracingParams{Tracer: tracingtest.NewTracer()}}
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(stdcontext.Background())
+			params := Params{Tracing: &TracingParams{Tracer: tracer}}
 			code := otelBaggageResponseCode(t, params, otelBaggageDoc(tc.key, tc.value), tc.setHeaders)
 
 			wantCode := http.StatusNotFound
@@ -1228,9 +1236,6 @@ func TestOTelBaggagePredicateWithConflictingFormats(t *testing.T) {
 	}
 }
 
-// Baggage extraction must not replace the native OTel ingress span with one
-// derived from an incoming traceparent header (OTel's trace.ContextWithSpan
-// and trace.ContextWithRemoteSpanContext share the same context key).
 func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 	previous := otel.GetTextMapPropagator()
 	otel.SetTextMapPropagator(propagation.TraceContext{})
@@ -1238,7 +1243,6 @@ func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 
 	otelTracerProvider := oteltracesdk.NewTracerProvider()
 	defer otelTracerProvider.Shutdown(stdcontext.Background())
-	bridgeTracer, _ := otBridge.NewTracerPair(otelTracerProvider.Tracer("test"))
 
 	fr := builtin.MakeRegistry()
 	fr.Register(&captureNativeOTelSpanID{})
@@ -1248,7 +1252,7 @@ func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 
 	doc := fmt.Sprintf(`matched: * -> captureNativeOTelSpanID() -> "%s";`, backend.URL)
 	tp, err := newCustomTestProxy(nil, fr, doc, Params{
-		OpenTracing: &OpenTracingParams{Tracer: bridgeTracer},
+		Tracing: &TracingParams{Tracer: otelTracerProvider.Tracer("test")},
 	}, nil)
 	require.NoError(t, err)
 	defer tp.close()
@@ -1271,8 +1275,6 @@ func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 		"native OTel context should keep skipper's own ingress span, not the incoming traceparent's span")
 }
 
-// captureNativeOTelSpanID reads the native OTel span out of the request
-// context and returns it in a response header for assertions.
 type captureNativeOTelSpanID struct{}
 
 func (f *captureNativeOTelSpanID) Name() string { return "captureNativeOTelSpanID" }
@@ -1289,34 +1291,37 @@ func (f *captureNativeOTelSpanID) Response(ctx filters.FilterContext) {
 	}
 }
 
-func findSpanByRouteID(tracer *tracingtest.MockTracer, routeID string) (*tracingtest.MockSpan, bool) {
+func findSpanByRouteID(tracer *oteltest.TestTracer, routeID string) (*tracetest.SpanStub, bool) {
 	for _, s := range tracer.FinishedSpans() {
-		if s.Tag(SkipperRouteIDTag) == routeID {
-			return s, true
+		rid, ok := oteltest.Attribute(&s, SkipperRouteIDTag)
+		if ok && rid.AsString() == routeID {
+			sCopy := s
+			return &sCopy, true
 		}
 	}
 	return nil, false
 }
 
-func verifyTag(t *testing.T, span *tracingtest.MockSpan, name string, expected any) {
+func verifyTag(t *testing.T, span *tracetest.SpanStub, name string, expected any) {
 	t.Helper()
-	if got := span.Tag(name); got != expected {
-		t.Errorf("unexpected '%s' tag value: '%v' != '%v'", name, got, expected)
+	got, ok := oteltest.Attribute(span, name)
+	if !ok || got.AsInterface() != expected {
+		t.Errorf("unexpected '%s' tag value: '%v' != '%v'", name, got.AsInterface(), expected)
 	}
 }
 
-func verifyNoTag(t *testing.T, span *tracingtest.MockSpan, name string) {
+func verifyNoTag(t *testing.T, span *tracetest.SpanStub, name string) {
 	t.Helper()
-	if got, ok := span.Tags()[name]; ok {
-		t.Errorf("unexpected '%s' tag: '%v'", name, got)
+	if got, ok := oteltest.Attribute(span, name); ok {
+		t.Errorf("unexpected '%s' tag: '%v'", name, got.AsInterface())
 	}
 }
 
-func verifyHasTag(t *testing.T, span *tracingtest.MockSpan, name string) {
+func verifyHasTag(t *testing.T, span *tracetest.SpanStub, name string) {
 	t.Helper()
-	if got, ok := span.Tags()[name]; !ok || got == "" {
+	if got, ok := oteltest.Attribute(span, name); !ok || got.AsInterface() == "" {
 		t.Errorf("expected '%s' tag", name)
 	} else {
-		t.Logf("%s: %v", name, got)
+		t.Logf("%s: %v", name, got.AsInterface())
 	}
 }

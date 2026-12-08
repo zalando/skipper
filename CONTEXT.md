@@ -287,8 +287,8 @@ SHA-256 hash of the serialized route table used as the HTTP ETag. Skipper instan
 Performance and operational measurements: per-route, per-filter, per-backend, and per-host timings and counters, plus custom metrics emitted by filters via `FilterContext.Metrics()`.
 
 **Tracing**:
-Distributed tracing using the OpenTracing API internally. OpenTelemetry is supported transparently via an OT-to-OTel bridge configured at startup.
-_Avoid_: OpenTelemetry directly in filter/proxy code
+Distributed tracing using OpenTelemetry (`go.opentelemetry.io/otel/trace`), configured via `otel.Options` or `OTEL_*` environment variables.
+_Avoid_: OpenTracing
 
 **Access Log**:
 Per-request HTTP access logging in Apache combined or JSON format, with duration, host, and flow-id fields.

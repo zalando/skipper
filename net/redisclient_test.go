@@ -11,7 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/redis/go-redis/v9"
 	"github.com/zalando/skipper/net/redistest"
-	"github.com/zalando/skipper/tracing/tracers/basic"
+	"github.com/zalando/skipper/otel/oteltest"
 )
 
 func TestRedisContainer(t *testing.T) {
@@ -89,11 +89,8 @@ func Test_hasAll(t *testing.T) {
 }
 
 func TestRedisClient(t *testing.T) {
-	tracer, err := basic.InitTracer([]string{"recorder=in-memory"})
-	if err != nil {
-		t.Fatalf("Failed to get a tracer: %v", err)
-	}
-	defer tracer.Close()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	redisAddr, done := redistest.NewTestRedis(t)
 	defer done()
@@ -181,8 +178,8 @@ func TestRedisClient(t *testing.T) {
 			}
 
 			if tt.options.Tracer != nil {
-				span := cli.StartSpan("test")
-				span.Finish()
+				_, span := cli.StartSpan(context.Background(), "test")
+				span.End()
 			}
 
 			if tt.options.ConnMetricsInterval != defaultConnMetricsInterval {

@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/net/redistest"
-	"github.com/zalando/skipper/tracing/tracingtest"
+	"github.com/zalando/skipper/otel/oteltest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -200,7 +199,8 @@ func Test_clusterLimitRedis_Allow(t *testing.T) {
 func Test_clusterLimitRedis_AllowCanceledContext(t *testing.T) {
 	for _, failClosed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fail closed %t", failClosed), func(t *testing.T) {
-			tracer := tracingtest.NewTracer()
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(context.Background())
 			ringClient := net.NewRedisRingClient(&net.RedisOptions{
 				Addrs:  []string{"127.0.0.1:1"},
 				Tracer: tracer,
@@ -216,19 +216,22 @@ func Test_clusterLimitRedis_AllowCanceledContext(t *testing.T) {
 			}, ringClient, "group")
 			c.metrics = m
 
-			parent := tracer.StartSpan("ingress")
-			ctx, cancel := context.WithCancel(opentracing.ContextWithSpan(context.Background(), parent))
+			parentCtx, parent := tracer.Start(context.Background(), "ingress")
+			ctx, cancel := context.WithCancel(parentCtx)
 			cancel()
 
 			assert.Equal(t, !failClosed, c.Allow(ctx, "key"))
-			parent.Finish()
+			parent.End()
 
 			span := tracer.FindSpan(redisAllowSpanName)
 			require.NotNil(t, span)
-			assert.NotContains(t, span.Tags(), "error")
-			assert.NotContains(t, span.Tags(), redisErrorTag)
-			assert.NotContains(t, span.Tags(), "allowed")
-			assert.Empty(t, span.Logs())
+			_, hasErr := oteltest.Attribute(span, "error")
+			assert.False(t, hasErr)
+			_, hasRedisErr := oteltest.Attribute(span, redisErrorTag)
+			assert.False(t, hasRedisErr)
+			_, hasAllowed := oteltest.Attribute(span, "allowed")
+			assert.False(t, hasAllowed)
+			assert.Empty(t, span.Events)
 
 			m.WithCounters(func(counters map[string]int64) {
 				assert.Equal(t, int64(1), counters[RedisMetricsPrefix+"total"])

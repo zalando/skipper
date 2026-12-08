@@ -22,12 +22,12 @@ import (
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/net/httptest"
 	"github.com/zalando/skipper/net/valkeytest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/routesrv"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
 	"github.com/zalando/skipper/scheduler"
-	"github.com/zalando/skipper/tracing/tracingtest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,10 +125,10 @@ spec:
 	rt := routing.New(ro)
 	defer rt.Close()
 	<-rt.FirstLoad()
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
 	pr := proxy.WithParams(proxy.Params{
-		Routing:     rt,
-		OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+		Routing: rt,
+		Tracing: &proxy.TracingParams{Tracer: tracer},
 	})
 	defer pr.Close()
 	lb := stdlibhttptest.NewServer(pr)
@@ -303,10 +303,10 @@ spec:
 	rt := routing.New(ro)
 	defer rt.Close()
 	<-rt.FirstLoad()
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
 	pr := proxy.WithParams(proxy.Params{
-		Routing:     rt,
-		OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+		Routing: rt,
+		Tracing: &proxy.TracingParams{Tracer: tracer},
 	})
 	defer pr.Close()
 	lb := stdlibhttptest.NewServer(pr)

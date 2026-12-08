@@ -12,8 +12,8 @@ import (
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/filters/openpolicyagent"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 // TestOPAHeaderInjectionBypassMultiValue verifies GHSA-wvv5-jv5r-xq52 Finding 1:
@@ -70,7 +70,7 @@ default allow := {
 		openpolicyagent.WithConfigTemplate(config),
 	}
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...),
 	)
 	if err != nil {

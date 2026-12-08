@@ -12,10 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 
-	opentracing "github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/mocktracer"
 	"github.com/zalando/skipper/metrics/metricstest"
 	skpnet "github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/otel/oteltest"
 )
 
 type bypassCountingBody struct {
@@ -205,9 +204,10 @@ func testCacheFilterBypassBody(t *testing.T, method string, readErr, fetchErr er
 
 		leader := newCtx(method, "http://example.org/resource", "leader")
 		follower := newCtx(method, "http://example.org/resource", "follower")
-		span := mocktracer.New().StartSpan("follower").(*mocktracer.MockSpan)
-		defer span.Finish()
-		follower.FRequest = follower.FRequest.WithContext(opentracing.ContextWithSpan(follower.FRequest.Context(), span))
+		followerTracer := oteltest.NewTracer()
+		defer followerTracer.Shutdown(context.Background())
+		spanCtx, span := followerTracer.Start(follower.FRequest.Context(), "follower")
+		follower.FRequest = follower.FRequest.WithContext(spanCtx)
 		leaderDone := make(chan struct{})
 		go func() {
 			defer close(leaderDone)
@@ -275,8 +275,11 @@ func testCacheFilterBypassBody(t *testing.T, method string, readErr, fetchErr er
 			if got := follower.FResponse.Header.Get(cacheStatusHeader); got != cacheStatusMiss {
 				t.Errorf("independent follower cache status = %q, want %q", got, cacheStatusMiss)
 			}
-			if follower.FResponse.StatusCode != followerStatus || span.Tag("cache_status") != cacheStatusMiss {
-				t.Errorf("follower status/span = %d/%v", follower.FResponse.StatusCode, span.Tag("cache_status"))
+			span.End()
+			recorded := followerTracer.FindSpan("follower")
+			cacheStatusVal, _ := oteltest.Attribute(recorded, "cache_status")
+			if follower.FResponse.StatusCode != followerStatus || cacheStatusVal.AsString() != cacheStatusMiss {
+				t.Errorf("follower status/span = %d/%v", follower.FResponse.StatusCode, cacheStatusVal.AsString())
 			}
 		}
 		m.WithCounters(func(counters map[string]int64) {

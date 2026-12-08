@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/net"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 )
 
@@ -86,14 +86,13 @@ func (c *clusterLimitValkey) measureQuery(format, groupFormat string, fail *bool
 	c.metrics.MeasureSince(key, start)
 }
 
-func (c *clusterLimitValkey) commonTags() opentracing.Tags {
-	return opentracing.Tags{
-		string(ext.Component): "skipper",
-		string(ext.SpanKind):  "client",
-		"ratelimit_type":      c.typ,
-		"group":               c.group,
-		"max_hits":            c.maxHits,
-		"window":              c.window.String(),
+func (c *clusterLimitValkey) commonAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{
+		attribute.String("component", "skipper"),
+		attribute.String("ratelimit_type", c.typ),
+		attribute.String("group", c.group),
+		attribute.Int64("max_hits", c.maxHits),
+		attribute.String("window", c.window.String()),
 	}
 }
 
@@ -109,15 +108,15 @@ func (c *clusterLimitValkey) commonTags() opentracing.Tags {
 // In case of allow it will additionally use ZADD with a second
 // roundtrip.
 //
-// Uses provided context for creating an OpenTracing span.
+// Uses provided context for creating an OpenTelemetry span.
 func (c *clusterLimitValkey) Allow(ctx context.Context, clearText string) bool {
 	c.metrics.IncCounter(ValkeyMetricsPrefix + "total")
 	now := time.Now()
 
-	var span opentracing.Span
-	if parentSpan := parentSpan(ctx); parentSpan != nil {
-		span = c.ringClient.StartSpan(valkeyAllowSpanName, opentracing.ChildOf(parentSpan.Context()), c.commonTags())
-		defer span.Finish()
+	var span trace.Span
+	if hasParentSpan(ctx) {
+		ctx, span = c.ringClient.StartSpan(ctx, valkeyAllowSpanName, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(c.commonAttributes()...))
+		defer span.End()
 	}
 
 	allow, err := c.allow(ctx, clearText)
@@ -133,7 +132,7 @@ func (c *clusterLimitValkey) Allow(ctx context.Context, clearText string) bool {
 		c.logError(msgFmt, err)
 	}
 	if span != nil {
-		span.SetTag("allowed", allow)
+		span.SetAttributes(attribute.Bool("allowed", allow))
 	}
 
 	c.measureQuery(valkeyAllowMetricsFormat, valkeyAllowMetricsFormatWithGroup, &failed, now)
@@ -214,7 +213,7 @@ func (c *clusterLimitValkey) Delta(clearText string) time.Duration {
 	return d
 }
 
-func valkeySetError(span opentracing.Span, msg string, tagValue string) {
+func valkeySetError(span trace.Span, msg string, tagValue string) {
 	setError(span, "valkey", msg, tagValue)
 }
 
@@ -229,10 +228,10 @@ func (c *clusterLimitValkey) oldest(ctx context.Context, clearText string) (time
 	key := c.prefixKey(s)
 	now := time.Now()
 
-	var span opentracing.Span
-	if parentSpan := parentSpan(ctx); parentSpan != nil {
-		span = c.ringClient.StartSpan(valkeyOldestScoreSpanName, opentracing.ChildOf(parentSpan.Context()), c.commonTags())
-		defer span.Finish()
+	var span trace.Span
+	if hasParentSpan(ctx) {
+		ctx, span = c.ringClient.StartSpan(ctx, valkeyOldestScoreSpanName, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(c.commonAttributes()...))
+		defer span.End()
 	}
 
 	res, err := c.ringClient.ZRangeByScoreWithScoresFirst(ctx, key, "0.0", fmt.Sprintf("%d", now.UnixNano()), 0, 1)
@@ -281,7 +280,7 @@ func (*clusterLimitValkey) Resize(string, int) {}
 // ratelimits being not strongly consistent across calls to Allow()
 // and RetryAfter() (or Allow and RetryAfterContext accordingly).
 //
-// Uses context for creating an OpenTracing span.
+// Uses context for creating an OpenTelemetry span.
 func (c *clusterLimitValkey) RetryAfterContext(ctx context.Context, clearText string) int {
 	// If less than 1s to wait -> so set to 1
 	const minWait = 1

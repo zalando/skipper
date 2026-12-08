@@ -15,8 +15,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/net/valkeytest"
-	"github.com/zalando/skipper/tracing/tracers/basic"
-	"github.com/zalando/skipper/tracing/tracingtest"
+	"github.com/zalando/skipper/otel/oteltest"
 )
 
 func (vr *valkeyRing) hasAddr(addr string) bool {
@@ -227,8 +226,9 @@ func TestValkeyHook(t *testing.T) {
 	}
 }
 
-func TestValkeyOpentracing(t *testing.T) {
-	mockTracer := tracingtest.NewTracer()
+func TestValkeyTracing(t *testing.T) {
+	mockTracer := oteltest.NewTracer()
+	defer mockTracer.Shutdown(context.Background())
 
 	valkeyAddr, done := valkeytest.NewTestValkey(t)
 	defer done()
@@ -245,14 +245,13 @@ func TestValkeyOpentracing(t *testing.T) {
 	}()
 
 	spanName := "valkey-span"
-	span := cli.StartSpan(spanName)
-	ctx := context.Background()
+	ctx, span := cli.StartSpan(context.Background(), spanName)
 	cli.ring.Set(ctx, "k", "v")
-	span.Finish()
+	span.End()
 
 	foundSpan := mockTracer.FindSpan(spanName)
 	if foundSpan != nil {
-		if foundSpan.OperationName != spanName {
+		if foundSpan.Name != spanName {
 			t.Fatalf("Did not find span: %s", spanName)
 		} else {
 			t.Logf("Found span %s", spanName)
@@ -409,11 +408,8 @@ func TestValkeyClientAddDeleteInstance(t *testing.T) {
 }
 
 func TestValkeyClient(t *testing.T) {
-	tracer, err := basic.InitTracer([]string{"recorder=in-memory"})
-	if err != nil {
-		t.Fatalf("Failed to get a tracer: %v", err)
-	}
-	defer tracer.Close()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	valkeyAddr, done := valkeytest.NewTestValkey(t)
 	defer done()
@@ -485,8 +481,8 @@ func TestValkeyClient(t *testing.T) {
 			}
 
 			if tt.options.Tracer != nil {
-				span := cli.StartSpan("test")
-				span.Finish()
+				_, span := cli.StartSpan(context.Background(), "test")
+				span.End()
 			}
 
 			if tt.options.AddrUpdater != nil {

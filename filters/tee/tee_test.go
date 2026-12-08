@@ -14,10 +14,10 @@ import (
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/filtertest"
 	"github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
-	"github.com/zalando/skipper/tracing/tracers/basic"
 )
 
 var (
@@ -177,11 +177,8 @@ func TestTeeEndToEndBody(t *testing.T) {
 }
 
 func TestTeeEndToEndBody2TeeRoutesAndClosing(t *testing.T) {
-	tracer, err := basic.InitTracer([]string{"recorder=in-memory"})
-	if err != nil {
-		t.Fatalf("Failed to get a tracer: %v", err)
-	}
-	defer tracer.Close()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(t.Context())
 
 	shadowHandler := newTestHandler(t, "shadow")
 	shadowServer := httptest.NewServer(shadowHandler)

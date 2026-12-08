@@ -26,8 +26,8 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/openpolicyagent"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 func gzipBytes(t *testing.T, src []byte) []byte {
@@ -87,7 +87,7 @@ func buildServeResponseProxy(t *testing.T, upstream http.Handler) *proxytest.Tes
 	}`, opaControlPlane.URL())
 
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(openpolicyagent.WithConfigTemplate(config)),
 	)
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestServeResponseContentEncodingAllowedWithoutBodyParsing(t *testing.T) {
 	}`, opaControlPlane.URL())
 
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(openpolicyagent.WithConfigTemplate(config)),
 	)
 	require.NoError(t, err)

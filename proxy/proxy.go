@@ -27,8 +27,6 @@ import (
 	"golang.org/x/exp/maps"
 	"golang.org/x/time/rate"
 
-	ot "github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	"github.com/zalando/skipper/circuit"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
@@ -46,12 +44,10 @@ import (
 	"github.com/zalando/skipper/ratelimit"
 	"github.com/zalando/skipper/rfc"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
 	"go.opentelemetry.io/contrib/propagators/autoprop"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/baggage"
-	otBridge "go.opentelemetry.io/otel/bridge/opentracing"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -128,16 +124,20 @@ const (
 	OptionsHopHeadersRemoval = Options(HopHeadersRemoval)
 )
 
-type OpenTracingParams struct {
-	// Tracer holds the tracer enabled for this proxy instance
-	Tracer ot.Tracer
+type TracingParams struct {
+	// Tracer holds the OpenTelemetry tracer enabled for this proxy instance
+	Tracer trace.Tracer
+
+	// Propagator extracts and injects trace context on HTTP headers.
+	// Defaults to otel.GetTextMapPropagator() when nil.
+	Propagator propagation.TextMapPropagator
 
 	// InitialSpan can override the default initial, pre-routing, span name.
 	// Default: "ingress".
 	InitialSpan string
 
 	// ClientTraceByTag is used to propagate measurements by
-	// OT/OTel Tags/attributes instead of span events. Span events
+	// OTel attributes instead of span events. Span events
 	// is the default. Some tracing providers have higher costs
 	// for events, others for attributes, so choose based on your
 	// needs.
@@ -390,9 +390,9 @@ type Params struct {
 	// the provided files.
 	EnableMTLS bool
 
-	// OpenTracing contains parameters related to OpenTracing instrumentation. For default values
-	// check OpenTracingParams
-	OpenTracing *OpenTracingParams
+	// Tracing contains parameters related to OpenTelemetry tracing instrumentation. For default values
+	// check TracingParams
+	Tracing *TracingParams
 
 	// CustomHttpRoundTripperWrap provides ability to wrap http.RoundTripper created by skipper.
 	// http.RoundTripper is used for making outgoing requests (backends)
@@ -740,9 +740,9 @@ func (p *Proxy) mapRequest(ctx *context, requestContext stdlibcontext.Context) (
 	}
 	rr.Host = host
 
-	ctxspan := ot.SpanFromContext(r.Context())
-	if ctxspan != nil {
-		rr = rr.WithContext(ot.ContextWithSpan(rr.Context(), ctxspan))
+	ctxspan := trace.SpanFromContext(r.Context())
+	if ctxspan.SpanContext().IsValid() {
+		rr = rr.WithContext(trace.ContextWithSpan(rr.Context(), ctxspan))
 	}
 
 	if _, ok := stateBag[filters.BackendIsProxyKey]; ok {
@@ -977,7 +977,7 @@ func WithParams(p Params) *Proxy {
 		log:                      log,
 		accessLogger:             p.AccessLogger,
 		defaultHTTPStatus:        defaultHTTPStatus,
-		tracing:                  newProxyTracing(p.OpenTracing),
+		tracing:                  newProxyTracing(p.Tracing),
 		copyStreamPoolEnabled:    p.EnableCopyStreamPoolExperimental,
 		accessLogDisabled:        p.AccessLogDisabled,
 		upgradeAuditLogOut:       os.Stdout,
@@ -1152,18 +1152,17 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 	}
 
 	bag := ctx.StateBag()
-	spanName, ok := bag[tracingfilter.OpenTracingProxySpanKey].(string)
+	spanName, ok := bag[tracingfilter.TracingProxySpanKey].(string)
 	if !ok {
 		spanName = "proxy"
 	}
 
-	proxySpanOpts := []ot.StartSpanOption{ot.Tags{
-		SpanKindTag: SpanKindClient,
-	}}
-	if parentSpan := ot.SpanFromContext(req.Context()); parentSpan != nil {
-		proxySpanOpts = append(proxySpanOpts, ot.ChildOf(parentSpan.Context()))
-	}
-	ctx.proxySpan = p.tracing.tracer.StartSpan(spanName, proxySpanOpts...)
+	reqCtx, proxySpan := p.tracing.tracer.Start(
+		req.Context(),
+		spanName,
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	ctx.proxySpan = proxySpan
 
 	u := cloneURL(req.URL)
 	u.RawQuery = ""
@@ -1173,17 +1172,16 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 		setTag(ctx.proxySpan, NetworkPeerAddressTag, u.Host)
 	p.setCommonSpanInfo(u, req, ctx.proxySpan)
 
-	carrier := ot.HTTPHeadersCarrier(req.Header)
-	_ = p.tracing.tracer.Inject(ctx.proxySpan.Context(), ot.HTTPHeaders, carrier)
+	p.tracing.getPropagator(p.baggagePropagator).Inject(reqCtx, propagation.HeaderCarrier(req.Header))
 
-	req = req.WithContext(ot.ContextWithSpan(req.Context(), ctx.proxySpan))
+	req = req.WithContext(reqCtx)
 
 	p.metrics.IncCounter("outgoing." + req.Proto)
 	httpRoundtripTime := time.Now()
 	if p.tracing.clientTraceByTag {
 		req = injectClientTraceByTag(ctx, httpRoundtripTime, req, ctx.proxySpan)
 	} else {
-		ctx.proxySpan.LogKV(ClientTraceHTTPRoundTrip, StartEvent)
+		p.tracing.logKV(ctx.proxySpan, ClientTraceHTTPRoundTrip, StartEvent)
 		req = injectClientTraceByEvent(req, ctx.proxySpan)
 	}
 
@@ -1200,9 +1198,9 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 		endpointMetrics.IncRequests(routing.IncRequestsOptions{FailedRoundTrip: err != nil && !errors.Is(err, skpio.ErrBlocked)})
 	}
 	if p.tracing.clientTraceByTag {
-		ctx.proxySpan.SetTag(ClientTraceHTTPRoundTrip, time.Since(httpRoundtripTime).Microseconds())
+		ctx.proxySpan.SetAttributes(attribute.Int64(ClientTraceHTTPRoundTrip, time.Since(httpRoundtripTime).Microseconds()))
 	} else {
-		ctx.proxySpan.LogKV(ClientTraceHTTPRoundTrip, EndEvent)
+		p.tracing.logKV(ctx.proxySpan, ClientTraceHTTPRoundTrip, EndEvent)
 	}
 	if err != nil {
 		if errors.Is(err, skpio.ErrBlocked) {
@@ -1361,7 +1359,7 @@ func stack() []byte {
 	}
 }
 
-func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
+func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 	var requestElapsed, responseElapsed time.Duration
 	processedFiltersCounter := 0
 
@@ -1419,7 +1417,7 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 		p.makeErrorResponse(ctx, errRouteLookupFailed)
 		return errRouteLookupFailed
 	}
-	parentSpan.SetTag(SkipperRouteIDTag, route.Id)
+	p.tracing.setTag(parentSpan, SkipperRouteIDTag, route.Id)
 
 	ctx.applyRoute(route, params, p.flags.PreserveHost())
 
@@ -1446,30 +1444,28 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 
 		loopCTX := ctx.clone()
 
-		loopSpanOpts := []ot.StartSpanOption{ot.Tags{
-			SpanKindTag: SpanKindServer,
-		}}
-		if parentSpan := ot.SpanFromContext(ctx.request.Context()); parentSpan != nil {
-			loopSpanOpts = append(loopSpanOpts, ot.ChildOf(parentSpan.Context()))
-		}
-
 		// defer can't be used to finish the loopSpan, because it will be called only at the end of the outer function
 		// leading to distortion of the tracing picture, because response filters processing time will be included into the loopSpan timings
-		loopSpan := p.tracing.tracer.StartSpan("loopback", loopSpanOpts...)
+		loopCtx, loopSpan := p.tracing.tracer.Start(
+			ctx.request.Context(),
+			"loopback",
+			trace.WithSpanKind(trace.SpanKindServer),
+		)
 
 		p.tracing.setTag(loopSpan, SkipperRouteIDTag, ctx.route.Id)
 		p.setCommonSpanInfo(ctx.Request().URL, ctx.Request(), loopSpan)
 		ctx.parentSpan = loopSpan
 
 		r := loopCTX.Request()
-		r = r.WithContext(ot.ContextWithSpan(r.Context(), loopSpan))
+		r = r.WithContext(trace.ContextWithSpan(r.Context(), loopSpan))
+		_ = loopCtx
 		loopCTX.request = r
 
 		requestStopWatch.Stop()
 
 		err := p.do(loopCTX, loopSpan)
 
-		loopSpan.Finish()
+		loopSpan.End()
 		responseStopWatch.Start()
 
 		if err != nil {
@@ -1540,11 +1536,11 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 				if p.tracing.clientTraceByTag {
 					p.tracing.setTag(ctx.proxySpan, "retry", ctx.route.Id)
 				} else {
-					tracing.LogKV("retry", ctx.route.Id, ctx.Request().Context())
+					p.tracing.logKV(trace.SpanFromContext(ctx.Request().Context()), "retry", ctx.route.Id)
 				}
 
 				if ctx.proxySpan != nil {
-					ctx.proxySpan.Finish()
+					ctx.proxySpan.End()
 					ctx.proxySpan = nil
 				}
 
@@ -1848,19 +1844,20 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.metrics.IncCounter("incoming." + r.Proto)
 	var ctx *context
 
-	spanOpts := []ot.StartSpanOption{ot.Tags{
-		SpanKindTag: SpanKindServer,
-	}}
-	if wireContext, err := p.tracing.tracer.Extract(ot.HTTPHeaders, ot.HTTPHeadersCarrier(r.Header)); err == nil {
-		spanOpts = append(spanOpts, ext.RPCServerOption(wireContext))
-	}
-	span := p.tracing.tracer.StartSpan(p.tracing.initialOperationName, spanOpts...)
+	propagator := p.tracing.getPropagator(p.baggagePropagator)
+	extractedCtx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+
+	ctxWithSpan, span := p.tracing.tracer.Start(
+		extractedCtx,
+		p.tracing.initialOperationName,
+		trace.WithSpanKind(trace.SpanKindServer),
+	)
 
 	defer func() {
 		if ctx != nil && ctx.proxySpan != nil {
-			ctx.proxySpan.Finish()
+			ctx.proxySpan.End()
 		}
-		span.Finish()
+		span.End()
 		requestStopWatch.Stop()
 		responseStopWatch.Stop()
 
@@ -1910,28 +1907,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.tracing.setTag(span, HTTPRemoteIPTag, stripPort(r.RemoteAddr))
 	p.setCommonSpanInfo(r.URL, r, span)
 
-	ctxWithSpan := ot.ContextWithSpan(r.Context(), span)
-
-	// https://pkg.go.dev/go.opentelemetry.io/otel/bridge/opentracing#readme-interop-from-trace-context-from-opentracing-to-opentelemetry
-	baggagePropagator := p.baggagePropagator
-	if bridgeTracer, ok := p.tracing.tracer.(*otBridge.BridgeTracer); ok {
-		ctxWithSpan = bridgeTracer.ContextWithSpanHook(ctxWithSpan, span)
-		// The global propagator is a no-op unless OpenTelemetry is configured.
-		baggagePropagator = otel.GetTextMapPropagator()
-	}
-
-	// Extract baggage even without a valid trace context (#4011), into a
-	// scratch context so TraceContext/ottrace cannot replace the ingress span.
-	extracted := baggagePropagator.Extract(stdlibcontext.Background(), propagation.HeaderCarrier(r.Header))
-	ctxWithSpan = baggage.ContextWithBaggage(ctxWithSpan, baggage.FromContext(extracted))
-
 	rCtx := routing.NewContext(ctxWithSpan)
 
 	defer pprof.SetGoroutineLabels(rCtx)
 
 	tCtx := pprof.WithLabels(rCtx,
 		pprof.Labels(
-			"trace_id", tracing.GetTraceID(span),
+			"trace_id", getTraceID(span),
 			"http.path", r.URL.Path,
 			"http.method", r.Method,
 			"http.host", r.Host,
@@ -2013,7 +1995,7 @@ func (p *Proxy) Close() error {
 	return nil
 }
 
-func (p *Proxy) setCommonSpanInfo(u *url.URL, r *http.Request, s ot.Span) {
+func (p *Proxy) setCommonSpanInfo(u *url.URL, r *http.Request, s trace.Span) {
 	p.tracing.
 		setTag(s, ComponentTag, "skipper").
 		setTag(s, HTTPMethodTag, r.Method).
@@ -2026,83 +2008,83 @@ func (p *Proxy) setCommonSpanInfo(u *url.URL, r *http.Request, s ot.Span) {
 }
 
 // TODO(sszuecs): copy from net.Client, we should refactor this to use net.Client
-func injectClientTraceByTag(ctx *context, t time.Time, req *http.Request, span ot.Span) *http.Request {
+func injectClientTraceByTag(ctx *context, t time.Time, req *http.Request, span trace.Span) *http.Request {
 	ctx.clientTraceTime = t
-	trace := &httptrace.ClientTrace{
+	clientTrace := &httptrace.ClientTrace{
 		DNSDone: func(httptrace.DNSDoneInfo) {
-			span.SetTag(ClientTraceDNS, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceDNS, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		ConnectDone: func(string, string, error) {
-			span.SetTag(ClientTraceConnect, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceConnect, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		TLSHandshakeDone: func(tls.ConnectionState, error) {
-			span.SetTag(ClientTraceTLS, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceTLS, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		GotConn: func(httptrace.GotConnInfo) {
-			span.SetTag(ClientTraceGetConn, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceGetConn, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		Got100Continue: func() {
-			span.SetTag(ClientTraceGot100Continue, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceGot100Continue, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		WroteHeaders: func() {
-			span.SetTag(ClientTraceWroteHeaders, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceWroteHeaders, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 		WroteRequest: func(wri httptrace.WroteRequestInfo) {
 			if wri.Err != nil {
-				span.LogKV(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))))
 			} else {
-				span.SetTag(ClientTraceWroteRequest, time.Since(ctx.clientTraceTime).Microseconds())
+				span.SetAttributes(attribute.Int64(ClientTraceWroteRequest, time.Since(ctx.clientTraceTime).Microseconds()))
 			}
 		},
 		GotFirstResponseByte: func() {
-			span.SetTag(ClientTraceGotFirstByte, time.Since(ctx.clientTraceTime).Microseconds())
+			span.SetAttributes(attribute.Int64(ClientTraceGotFirstByte, time.Since(ctx.clientTraceTime).Microseconds()))
 		},
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), clientTrace))
 }
 
 // TODO(sszuecs): copy from net.Client, we should refactor this to use net.Client
-func injectClientTraceByEvent(req *http.Request, span ot.Span) *http.Request {
-	trace := &httptrace.ClientTrace{
+func injectClientTraceByEvent(req *http.Request, span trace.Span) *http.Request {
+	clientTrace := &httptrace.ClientTrace{
 		DNSStart: func(httptrace.DNSStartInfo) {
-			span.LogKV(ClientTraceDNS)
+			span.AddEvent(ClientTraceDNS, trace.WithAttributes(attribute.String(ClientTraceDNS, StartEvent)))
 		},
 		DNSDone: func(httptrace.DNSDoneInfo) {
-			span.LogKV(ClientTraceDNS, EndEvent)
+			span.AddEvent(ClientTraceDNS, trace.WithAttributes(attribute.String(ClientTraceDNS, EndEvent)))
 		},
 		ConnectStart: func(string, string) {
-			span.LogKV(ClientTraceConnect, StartEvent)
+			span.AddEvent(ClientTraceConnect, trace.WithAttributes(attribute.String(ClientTraceConnect, StartEvent)))
 		},
 		ConnectDone: func(string, string, error) {
-			span.LogKV(ClientTraceConnect, EndEvent)
+			span.AddEvent(ClientTraceConnect, trace.WithAttributes(attribute.String(ClientTraceConnect, EndEvent)))
 		},
 		TLSHandshakeStart: func() {
-			span.LogKV(ClientTraceTLS, StartEvent)
+			span.AddEvent(ClientTraceTLS, trace.WithAttributes(attribute.String(ClientTraceTLS, StartEvent)))
 		},
 		TLSHandshakeDone: func(tls.ConnectionState, error) {
-			span.LogKV(ClientTraceTLS, EndEvent)
+			span.AddEvent(ClientTraceTLS, trace.WithAttributes(attribute.String(ClientTraceTLS, EndEvent)))
 		},
 		GetConn: func(string) {
-			span.LogKV(ClientTraceGetConn, StartEvent)
+			span.AddEvent(ClientTraceGetConn, trace.WithAttributes(attribute.String(ClientTraceGetConn, StartEvent)))
 		},
 		GotConn: func(httptrace.GotConnInfo) {
-			span.LogKV(ClientTraceGetConn, EndEvent)
+			span.AddEvent(ClientTraceGetConn, trace.WithAttributes(attribute.String(ClientTraceGetConn, EndEvent)))
 		},
 		WroteHeaders: func() {
-			span.LogKV(ClientTraceWroteHeaders, EndEvent)
+			span.AddEvent(ClientTraceWroteHeaders, trace.WithAttributes(attribute.String(ClientTraceWroteHeaders, EndEvent)))
 		},
 		WroteRequest: func(wri httptrace.WroteRequestInfo) {
 			if wri.Err != nil {
-				span.LogKV(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))))
 			} else {
-				span.LogKV(ClientTraceWroteRequest, EndEvent)
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, EndEvent)))
 			}
 		},
 		GotFirstResponseByte: func() {
-			span.LogKV(ClientTraceGotFirstByte, EndEvent)
+			span.AddEvent(ClientTraceGotFirstByte, trace.WithAttributes(attribute.String(ClientTraceGotFirstByte, EndEvent)))
 		},
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), clientTrace))
 }
 
 func ensureUTF8(s string) string {

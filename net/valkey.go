@@ -14,10 +14,11 @@ import (
 	"time"
 
 	xxhash "github.com/cespare/xxhash/v2"
-	"github.com/opentracing/opentracing-go"
 	"github.com/valkey-io/valkey-go"
 	"github.com/valkey-io/valkey-go/valkeyhook"
 	"github.com/valkey-io/valkey-go/valkeyotel"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/metrics"
@@ -83,8 +84,8 @@ type ValkeyOptions struct {
 	// MetricsPrefix is the prefix for valkey ring client metrics,
 	// defaults to "swarm.valkey." if not set
 	MetricsPrefix string
-	// Tracer provides OpenTracing for Valkey queries.
-	Tracer opentracing.Tracer
+	// Tracer provides OpenTelemetry tracing for Valkey queries.
+	Tracer trace.Tracer
 	// Log is the logger that is used
 	Log logging.Logger
 }
@@ -333,7 +334,7 @@ func (vr *valkeyRing) RunScript(ctx context.Context, script *valkey.Lua, keys []
 // ValkeyRingClient is a wrapper around valkey.Client that does access valkey shard by
 // computing a ring hash. It logs to the logging.Logger interface,
 // that you can pass. It adds metrics and operations are traced with
-// opentracing. You can set timeouts and the defaults are set to be ok
+// OpenTelemetry. You can set timeouts and the defaults are set to be ok
 // to be in the hot path of low latency production requests.
 type ValkeyRingClient struct {
 	ring          *valkeyRing
@@ -341,7 +342,7 @@ type ValkeyRingClient struct {
 	metrics       metrics.Metrics
 	metricsPrefix string
 	options       *ValkeyOptions
-	tracer        opentracing.Tracer // likely we need an OTel.Tracer..
+	tracer        trace.Tracer
 	quit          chan struct{}
 	once          sync.Once
 	closed        bool
@@ -353,7 +354,7 @@ func NewValkeyRingClient(opt *ValkeyOptions) (*ValkeyRingClient, error) {
 
 	// defaults
 	if opt.Tracer == nil {
-		opt.Tracer = &opentracing.NoopTracer{}
+		opt.Tracer = noop.NewTracerProvider().Tracer("")
 	}
 	if opt.Log == nil {
 		opt.Log = &logging.DefaultLog{}
@@ -489,8 +490,8 @@ func (vrc *ValkeyRingClient) startUpdater(ctx context.Context) {
 	}
 }
 
-func (vrc *ValkeyRingClient) StartSpan(operationName string, opts ...opentracing.StartSpanOption) opentracing.Span {
-	return vrc.tracer.StartSpan(operationName, opts...)
+func (vrc *ValkeyRingClient) StartSpan(ctx context.Context, operationName string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return vrc.tracer.Start(ctx, operationName, opts...)
 }
 
 func (vrc *ValkeyRingClient) SetAddrs(ctx context.Context, addrs []string) error {

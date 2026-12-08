@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/annotate"
 	"github.com/zalando/skipper/metrics"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -32,12 +32,12 @@ type TokeninfoOptions struct {
 	URL          string
 	Timeout      time.Duration
 	MaxIdleConns int
-	Tracer       opentracing.Tracer
+	Tracer       trace.Tracer
 	Metrics      metrics.Metrics
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 
 	// CacheSize configures the maximum number of cached tokens.
 	// The cache periodically evicts random items when number of cached tokens exceeds CacheSize.
@@ -100,7 +100,7 @@ func (o *TokeninfoOptions) getTokeninfoClient() (tokeninfoClient, error) {
 func (o *TokeninfoOptions) newTokeninfoClient() (tokeninfoClient, error) {
 	var c tokeninfoClient
 
-	c, err := newAuthClient(o.URL, tokenInfoSpanName, o.Timeout, o.MaxIdleConns, o.Tracer, o.OpenTracingClientTraceByTag)
+	c, err := newAuthClient(o.URL, tokenInfoSpanName, o.Timeout, o.MaxIdleConns, o.Tracer, o.TracingClientTraceByTag)
 	if err != nil {
 		return nil, err
 	}
