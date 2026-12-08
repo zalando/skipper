@@ -2066,10 +2066,6 @@ func TestOidcSpecRedactArgs(t *testing.T) {
 }
 
 func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
-	oldT, oldA, oldB := oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff
-	defer func() { oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff = oldT, oldA, oldB }()
-	oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff = 50*time.Millisecond, 2, 10*time.Millisecond
-
 	release := make(chan struct{})
 	var calls atomic.Int32
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2082,7 +2078,11 @@ func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
 	defer slow.Close()
 	defer close(release)
 
-	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{}).(*tokenOidcSpec)
+	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{
+		DiscoveryTimeout:      50 * time.Millisecond,
+		DiscoveryRetries:      2,
+		DiscoveryRetryBackoff: 10 * time.Millisecond,
+	}).(*tokenOidcSpec)
 	args := []any{slow.URL, "client-id", "client-secret", slow.URL + "/redirect", "", ""}
 
 	done := make(chan error, 1)

@@ -101,32 +101,47 @@ type OidcOptions struct {
 	OidcClientSecret       string
 	SecretsReader          secrets.SecretsReader
 
+	// DiscoveryTimeout is the deadline of one OIDC discovery request,
+	// defaults to 10s.
+	DiscoveryTimeout time.Duration
+
+	// DiscoveryRetries is the number of discovery attempts, defaults to 3.
+	DiscoveryRetries int
+
+	// DiscoveryRetryBackoff is the base wait between attempts, multiplied
+	// by the attempt number, defaults to 500ms.
+	DiscoveryRetryBackoff time.Duration
+
 	// OpenTracingClientTraceByTag instead of events use span Tags
 	// to measure client connection pool actions
 	OpenTracingClientTraceByTag bool
 }
 
-// Variables so tests can shorten them.
-var (
-	oidcDiscoveryTimeout  = 10 * time.Second // per attempt
-	oidcDiscoveryAttempts = 3
-	oidcDiscoveryBackoff  = 500 * time.Millisecond
-)
-
 // discoverOidcProvider loads the OIDC configuration of the issuer. Every
 // attempt has a deadline, failed attempts are retried with a linear backoff.
-func discoverOidcProvider(issuer string) (*oidc.Provider, error) {
+func discoverOidcProvider(issuer string, o OidcOptions) (*oidc.Provider, error) {
+	timeout, attempts, backoff := o.DiscoveryTimeout, o.DiscoveryRetries, o.DiscoveryRetryBackoff
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	if attempts <= 0 {
+		attempts = 3
+	}
+	if backoff <= 0 {
+		backoff = 500 * time.Millisecond
+	}
+
 	var err error
-	for i := 1; i <= oidcDiscoveryAttempts; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), oidcDiscoveryTimeout)
+	for i := 1; i <= attempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		var p *oidc.Provider
 		p, err = oidc.NewProvider(ctx, issuer)
 		cancel()
 		if err == nil {
 			return p, nil
 		}
-		if i < oidcDiscoveryAttempts {
-			time.Sleep(time.Duration(i) * oidcDiscoveryBackoff)
+		if i < attempts {
+			time.Sleep(time.Duration(i) * backoff)
 		}
 	}
 	return nil, err
@@ -262,7 +277,7 @@ func (s *tokenOidcSpec) CreateFilter(args []any) (filters.Filter, error) {
 		return nil, filters.ErrInvalidFilterParameters
 	}
 
-	provider, err := discoverOidcProvider(issuerURL.String())
+	provider, err := discoverOidcProvider(issuerURL.String(), s.options)
 	if err != nil {
 		log.Errorf("Failed to create new provider %s: %v.", issuerURL, err)
 		return nil, filters.ErrInvalidFilterParameters
