@@ -322,14 +322,6 @@ delay between the calls.
 A complete example is the [routestring implementation](https://github.com/zalando/skipper/blob/master/dataclients/routestring/string.go), which fits in
 less than 50 lines of code.
 
-## Opentracing
-
-Your custom Opentracing implementations need to satisfy the `opentracing.Tracer` interface from
-https://github.com/opentracing/opentracing-go and need to be loaded as
-a plugin, which might change in the future.
-Please check the [tracing package](https://github.com/zalando/skipper/blob/master/tracing)
-and ask for further guidance in our [community channels](https://github.com/zalando/skipper#community).
-
 ## Core
 
 Non trivial changes, proposals and enhancements to the core of skipper

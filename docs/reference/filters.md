@@ -1110,7 +1110,7 @@ Configure write timeout will set a write deadline on the server socket
 connected to the client connecting to the proxy. Skipper will show
 access logs as if the response was served as expected, but the client can
 show an error. You can observe an increase in streaming errors via
-metrics or a in opentracing proxy span you can see Tag
+metrics or a in OTel proxy span you can see Tag
 `streamBody.byte` with value `streamBody error` or in debug logs
 something like
 `error while copying the response stream: write tcp 127.0.0.1:9090->127.0.0.1:38574: i/o timeout`.
@@ -3919,7 +3919,7 @@ filter to find the token file.
 ## Open Tracing
 ### tracingBaggageToTag
 
-This filter adds an opentracing tag for a given baggage item in the trace.
+This filter adds an OTel attribute (tag) for a given baggage item in the trace.
 
 Syntax:
 ```
@@ -3941,8 +3941,8 @@ tracingBaggageToTag("foo")
 
 ### stateBagToTag
 
-This filter sets an opentracing tag from the filter context (state bag).
-If the provided key (first parameter) cannot be found in the state bag, then it doesn't set the tag.
+This filter sets an OTel attribute (tag) from the filter context (state bag).
+If the provided key (first parameter) cannot be found in the state bag, then it doesn't set the attribute (tag).
 
 Parameters:
 
@@ -3952,7 +3952,7 @@ Parameters:
 The route in the following example checks whether the request is authorized with the
 oauthTokeninfoAllScope() filter. This filter stores the authenticated user with "auth-user"
 key in the context, and the stateBagToTag() filter in the next step stores it in
-the opentracing tag "client_id":
+the OTel attribute (tag) "client_id":
 
 ```
 foo: * -> oauthTokeninfoAllScope("address_service.all") -> stateBagToTag("auth-user", "client_id") -> "https://backend.example.org";
@@ -3960,7 +3960,7 @@ foo: * -> oauthTokeninfoAllScope("address_service.all") -> stateBagToTag("auth-u
 
 ### tracingTag
 
-This filter adds an opentracing tag.
+This filter adds an OTel attribure (tag).
 
 Syntax:
 ```
@@ -4005,7 +4005,7 @@ tracingTagFromResponseIfStatus("user.id", "${request.header.X-User-Id}", 429, 42
 
 ### tracingSpanName
 
-This filter sets the name of the outgoing (client span) in opentracing. The default name is "proxy". Example:
+This filter sets the name of the outgoing (client span) in OTel. The default name is "proxy". Example:
 
 ```
 tracingSpanName("api-operation")

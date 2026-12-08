@@ -214,17 +214,9 @@ monitoring](../reference/filters.md#apiusagemonitoring)
 and common [authentication and authorization](auth.md)
 protocols in Microservices architectures.
 
-#### OpenTracing
+#### OpenTelemetry
 
-Skipper has support for different [OpenTracing API](http://opentracing.io/) vendors, including
-[jaeger](https://www.jaegertracing.io/),
-[lightstep](https://lightstep.com/) and
-[instana](https://www.instana.com/supported-technologies/opentracing/).
-For example to configure the lightstep opentracing plugin, with a
-searchable `component` and `cluster` `tag` you can use:
-`- "-opentracing=lightstep component-name=skipper-ingress token=$(LIGHTSTEP_TOKEN) collector=tracing-collector.endpoint:8444 cmd-line=skipper-ingress max-buffered-spans=4096 tag=cluster=mycluster"`.
-The `LIGHTSTEP_TOKEN` is passed as environment variable to
-the process.
+Skipper has support for [OpenTelemetry](https://opentelemetry.io/). Check `-open-telemetry` and our [operations guide](../operation/operation.md#opentelemetry)
 
 #### Global default filters
 

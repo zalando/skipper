@@ -79,7 +79,7 @@ are also not currently supported.
 `Traefik` has a good community and support for Kubernetes. Skipper originates from
 [Project Mosaic](https://www.mosaic9.org/) which was started in 2015. Back then Traefik
 was not yet a mature project and still had time to go before the v1.0.0 release.
-Traefik also does not currently support our [OpenTracing](https://opentracing.io/) provider.
+Traefik also does not support fine grained configuration of [OpenTelemetry Tracing](https://opentelemetry.io/), which can be a significant cost driver in production.
 It also did not support traffic splitting when we started [stackset-controller](https://github.com/zalando-incubator/stackset-controller)
 for automated traffic switching. We have also recently done significant work on running
 Skipper as API gateway within Kubernetes, which could potentially help many teams that
@@ -96,31 +96,31 @@ end of 2015 as of March 2019 run in 112 Kubernetes clusters at Zalando. Skipper 
 most of the features provided
 by service meshes:
 
-- [Authentication/Authorization](https://opensource.zalando.com/skipper/tutorials/auth/) in
-[Kubernetes ingress](https://opensource.zalando.com/skipper/kubernetes/ingress-usage/#authorization),
-and can also integrate a custom service with [webhook](https://opensource.zalando.com/skipper/reference/filters/#webhook)
-- [Diagnosis tools](https://opensource.zalando.com/skipper/kubernetes/ingress-usage/#diagnosis-throttling-bandwidth-latency)
+- [Authentication/Authorization](auth.md) in
+[Kubernetes ingress](ingress-usage.md#authorization),
+and can also integrate a custom service with [webhook](../reference/filters.md#webhook)
+- [Diagnosis tools](ingress-usage.md#diagnosis-throttling-bandwidth-latency)
 that support latency, bandwidth throttling, random content and more.
 - [Rich Metrics](https://opensource.zalando.com/skipper/operation/operation/#monitoring) which
  you can enable and disable in the Prometheus format.
-- [Support for different Opentracing providers](https://opensource.zalando.com/skipper/tutorials/development/#opentracing)
+- [Support for OpenTelemetry tracing](../tutorials/development.md#opentelemetry)
 including jaeger, lightstep and instana
-- [Ratelimits support](https://opensource.zalando.com/skipper/tutorials/ratelimit/)
+- [Ratelimits support](ratelimit.md)
 with cluster ratelimits as a pending solution, which enables you to stop login attacks easily
 - Connects to endpoints directly, instead of using Kubernetes services
 - Retries requests, if the request can be safely retried, which is only the case if the error
 happens on the TCP/IP connection establishment or a backend whose requests are defined as
 idempotent.
-- Simple [East-West Communication](https://opensource.zalando.com/skipper/kubernetes/east-west-usage/)
+- Simple [East-West Communication](../kubernetes/east-west-usage.md)
 which enables proper communication paths without the need of yet another tool to do service
-discovery. See how to [run skipper as API Gateway with East-West setup](https://opensource.zalando.com/skipper/kubernetes/ingress-controller/#run-as-api-gateway-with-east-west-setup),
+discovery. See how to [run skipper as API Gateway with East-West setup](../kubernetes/ingress-controller.md#run-as-api-gateway-with-east-west-setup),
 if you want to run this powerful setup. Kubernetes, Skipper and DNS are the service discovery
 in this case.
-- [Blue-green deployments](https://opensource.zalando.com/skipper/kubernetes/ingress-usage/#blue-green-deployments)
+- [Blue-green deployments](../kubernetes/ingress-usage.md#blue-green-deployments)
  with automation if you like to use [stackset-controller](https://github.com/zalando-incubator/stackset-controller)
-- [shadow-traffic](https://opensource.zalando.com/skipper/kubernetes/ingress-usage/#shadow-traffic)
+- [shadow-traffic](../kubernetes/ingress-usage.md#shadow-traffic)
  to determine if the new version is able to handle the traffic the same as the old one
-- A simple way to do [A/B tests](https://opensource.zalando.com/skipper/kubernetes/ingress-usage/#ab-test)
+- A simple way to do [A/B tests](../kubernetes/ingress-usage.md#ab-test)
 - You are free to use cloud providers TLS terminations and certificate rotation, which is
 reliable and secure. Employees cannot download private keys and certificates are certified
 by a public CA. Many mTLS setups rely on insecure CA handling and are hard to debug in case of
@@ -204,7 +204,7 @@ A logical overview of the traffic flow in AWS is shown in this picture:
 ![logical ingress-traffic-flow](../img/ingress-traffic-flow-aws.svg)
 
 We described that Skipper bypasses Kubernetes Service and uses directly
-endpoints for [good reasons](https://opensource.zalando.com/skipper/kubernetes/ingress-controller/#why-skipper-uses-endpoints-and-not-services),
+endpoints for [good reasons](../kubernetes/ingress-controller.md#why-skipper-uses-endpoints-and-not-services),
 therefore the real traffic flow is shown in the next picture.
 ![technical ingress-traffic-flow](../img/ingress-traffic-flow-aws-technical.svg)
 
