@@ -106,6 +106,32 @@ type OidcOptions struct {
 	OpenTracingClientTraceByTag bool
 }
 
+// Variables so tests can shorten them.
+var (
+	oidcDiscoveryTimeout  = 10 * time.Second // per attempt
+	oidcDiscoveryAttempts = 3
+	oidcDiscoveryBackoff  = 500 * time.Millisecond
+)
+
+// discoverOidcProvider loads the OIDC configuration of the issuer. Every
+// attempt has a deadline, failed attempts are retried with a linear backoff.
+func discoverOidcProvider(issuer string) (*oidc.Provider, error) {
+	var err error
+	for i := 1; i <= oidcDiscoveryAttempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), oidcDiscoveryTimeout)
+		var p *oidc.Provider
+		p, err = oidc.NewProvider(ctx, issuer)
+		cancel()
+		if err == nil {
+			return p, nil
+		}
+		if i < oidcDiscoveryAttempts {
+			time.Sleep(time.Duration(i) * oidcDiscoveryBackoff)
+		}
+	}
+	return nil, err
+}
+
 const oidcSecretRefPrefix = "secretRef:"
 
 type (
@@ -236,7 +262,7 @@ func (s *tokenOidcSpec) CreateFilter(args []any) (filters.Filter, error) {
 		return nil, filters.ErrInvalidFilterParameters
 	}
 
-	provider, err := oidc.NewProvider(context.Background(), issuerURL.String())
+	provider, err := discoverOidcProvider(issuerURL.String())
 	if err != nil {
 		log.Errorf("Failed to create new provider %s: %v.", issuerURL, err)
 		return nil, filters.ErrInvalidFilterParameters

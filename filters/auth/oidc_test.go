@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"text/template"
 	"time"
@@ -2061,5 +2062,40 @@ func TestOidcSpecRedactArgs(t *testing.T) {
 	}
 	if args[paramClientSecret] != "client-secret" {
 		t.Errorf("original args modified: %v", args)
+	}
+}
+
+func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
+	oldT, oldA, oldB := oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff
+	defer func() { oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff = oldT, oldA, oldB }()
+	oidcDiscoveryTimeout, oidcDiscoveryAttempts, oidcDiscoveryBackoff = 50*time.Millisecond, 2, 10*time.Millisecond
+
+	release := make(chan struct{})
+	var calls atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow.Close()
+	defer close(release)
+
+	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{}).(*tokenOidcSpec)
+	args := []any{slow.URL, "client-id", "client-secret", slow.URL + "/redirect", "", ""}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := spec.CreateFilter(args)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+		assert.EqualValues(t, 2, calls.Load())
+	case <-time.After(5 * time.Second):
+		t.Fatal("CreateFilter did not return after the discovery timeout")
 	}
 }
