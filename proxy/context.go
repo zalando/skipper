@@ -240,6 +240,13 @@ func (c *context) Metrics() filters.Metrics            { return c.metrics }
 func (c *context) Tracer() opentracing.Tracer          { return c.tracer }
 func (c *context) ParentSpan() opentracing.Span        { return c.parentSpan }
 
+func (c *context) LookupTemplate(key string) string {
+	if c.proxy.customTemplateLookup == nil {
+		return ""
+	}
+	return c.proxy.customTemplateLookup(c, key)
+}
+
 func (c *context) Logger() filters.FilterContextLogger {
 	if c.logger == nil {
 		traceID := tracing.GetTraceID(c.initialSpan)

@@ -55,6 +55,8 @@ func (t *Template) Apply(get TemplateGetter) string {
 
 // ApplyContext evaluates the template using template context to resolve the
 // placeholders. Returns true if all placeholders resolved to non-empty values.
+// After built-in lookups and an empty path parameter, it calls LookupTemplate(string)
+// string if the context implements that method.
 func (t *Template) ApplyContext(ctx TemplateContext) (string, bool) {
 	return t.apply(func(key string) string {
 		if h := strings.TrimPrefix(key, "request.header."); h != key {
@@ -92,7 +94,13 @@ func (t *Template) ApplyContext(ctx TemplateContext) (string, bool) {
 				return ctx.Response().Header.Get(h)
 			}
 		}
-		return ctx.PathParam(key)
+		if value := ctx.PathParam(key); value != "" {
+			return value
+		}
+		if lookup, ok := ctx.(interface{ LookupTemplate(string) string }); ok {
+			return lookup.LookupTemplate(key)
+		}
+		return ""
 	})
 }
 
