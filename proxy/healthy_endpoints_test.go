@@ -208,7 +208,7 @@ func TestPHCRoundTripFailures(t *testing.T) {
 
 			rsp, perr := p.makeBackendRequest(ctx, backendContext)
 			if ctx.proxySpan != nil {
-				defer ctx.proxySpan.Finish()
+				defer ctx.proxySpan.End()
 			}
 			if tt.name == "success" {
 				require.Nil(t, perr)

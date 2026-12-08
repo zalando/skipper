@@ -1,11 +1,14 @@
 package routesrv
 
 import (
+	"context"
 	"io"
 	"net/http"
 
-	ot "github.com/opentracing/opentracing-go"
 	log "github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
 )
@@ -38,8 +41,8 @@ func (fc *filterContext) SetOutgoingHost(string)                {}
 func (fc *filterContext) PathParam(string) string               { return "" }
 func (fc *filterContext) RouteId() string                       { return "" }
 func (fc *filterContext) Metrics() filters.Metrics              { return fc.metrics }
-func (fc *filterContext) Tracer() ot.Tracer                     { return nil }
-func (fc *filterContext) ParentSpan() ot.Span                   { return nil }
+func (fc *filterContext) Tracer() trace.Tracer                  { return noop.NewTracerProvider().Tracer("") }
+func (fc *filterContext) ParentSpan() trace.Span                { return trace.SpanFromContext(context.Background()) }
 func (fc *filterContext) Split() (filters.FilterContext, error) { panic("not implemented") }
 func (fc *filterContext) Loopback()                             { panic("not implemented") }
 func (fc *filterContext) LoopbackWithResponse()                 { panic("not implemented") }

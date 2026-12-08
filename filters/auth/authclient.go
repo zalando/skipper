@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/net"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const (
@@ -37,9 +38,9 @@ type tokeninfoClient interface {
 
 var _ tokeninfoClient = &authClient{}
 
-func newAuthClient(baseURL, spanName string, timeout time.Duration, maxIdleConns int, tracer opentracing.Tracer, openTracingClientTraceByTag bool) (*authClient, error) {
+func newAuthClient(baseURL, spanName string, timeout time.Duration, maxIdleConns int, tracer trace.Tracer, tracingClientTraceByTag bool) (*authClient, error) {
 	if tracer == nil {
-		tracer = opentracing.NoopTracer{}
+		tracer = noop.NewTracerProvider().Tracer("")
 	}
 	if maxIdleConns <= 0 {
 		maxIdleConns = defaultMaxIdleConns
@@ -51,13 +52,13 @@ func newAuthClient(baseURL, spanName string, timeout time.Duration, maxIdleConns
 	}
 
 	cli := net.NewClient(net.Options{
-		ResponseHeaderTimeout:   timeout,
-		TLSHandshakeTimeout:     timeout,
-		MaxIdleConnsPerHost:     maxIdleConns,
-		Tracer:                  tracer,
-		OpentracingComponentTag: "skipper",
-		OpentracingSpanName:     spanName,
-		OpentracingEventsByTag:  openTracingClientTraceByTag,
+		ResponseHeaderTimeout: timeout,
+		TLSHandshakeTimeout:   timeout,
+		MaxIdleConnsPerHost:   maxIdleConns,
+		Tracer:                tracer,
+		TracingComponentTag:   "skipper",
+		TracingSpanName:       spanName,
+		TracingEventsByTag:    tracingClientTraceByTag,
 	})
 
 	return &authClient{url: u, cli: cli}, nil

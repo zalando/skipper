@@ -1,13 +1,14 @@
 package tracing
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/filtertest"
-	"github.com/zalando/skipper/tracing/tracingtest"
+	"github.com/zalando/skipper/otel/oteltest"
+	"go.opentelemetry.io/otel/baggage"
 )
 
 func TestBaggageItemNameToTag(t *testing.T) {
@@ -25,10 +26,18 @@ func TestBaggageItemNameToTag(t *testing.T) {
 		t.Run(ti.msg, func(t *testing.T) {
 			req := &http.Request{Header: http.Header{}}
 
-			tracer := tracingtest.NewTracer()
-			span := tracer.StartSpan("start_span").(*tracingtest.MockSpan)
-			span.SetBaggageItem(ti.baggageItemName, ti.baggageItemValue)
-			req = req.WithContext(opentracing.ContextWithSpan(req.Context(), span))
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(context.Background())
+			spanCtx, span := tracer.Start(req.Context(), "start_span")
+			member, err := baggage.NewMember(ti.baggageItemName, ti.baggageItemValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bag, err := baggage.New(member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req = req.WithContext(baggage.ContextWithBaggage(spanCtx, bag))
 			ctx := &filtertest.Context{FRequest: req}
 
 			f, err := NewBaggageToTagFilter().CreateFilter([]any{ti.baggageItemName, ti.tagName})
@@ -39,9 +48,14 @@ func TestBaggageItemNameToTag(t *testing.T) {
 
 			f.Request(ctx)
 
-			span.Finish()
+			span.End()
 
-			if tagValue := span.Tag(ti.tagName); ti.baggageItemValue != tagValue {
+			recorded := tracer.FindSpan("start_span")
+			if recorded == nil {
+				t.Fatal("span not found")
+			}
+			val, ok := oteltest.Attribute(recorded, ti.tagName)
+			if !ok || ti.baggageItemValue != val.AsString() {
 				t.Error("couldn't set span tag from baggage item")
 			}
 		})
@@ -102,10 +116,18 @@ func TestFallbackToBaggageNameForTag(t *testing.T) {
 		t.Run(ti.msg, func(t *testing.T) {
 			req := &http.Request{Header: http.Header{}}
 
-			tracer := tracingtest.NewTracer()
-			span := tracer.StartSpan("start_span").(*tracingtest.MockSpan)
-			span.SetBaggageItem(ti.baggageItemName, ti.baggageItemValue)
-			req = req.WithContext(opentracing.ContextWithSpan(req.Context(), span))
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(context.Background())
+			spanCtx, span := tracer.Start(req.Context(), "start_span")
+			member, err := baggage.NewMember(ti.baggageItemName, ti.baggageItemValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bag, err := baggage.New(member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req = req.WithContext(baggage.ContextWithBaggage(spanCtx, bag))
 			ctx := &filtertest.Context{FRequest: req}
 
 			f, err := NewBaggageToTagFilter().CreateFilter([]any{ti.baggageItemName})
@@ -116,9 +138,14 @@ func TestFallbackToBaggageNameForTag(t *testing.T) {
 
 			f.Request(ctx)
 
-			span.Finish()
+			span.End()
 
-			if tagValue := span.Tag(ti.baggageItemName); ti.baggageItemValue != tagValue {
+			recorded := tracer.FindSpan("start_span")
+			if recorded == nil {
+				t.Fatal("span not found")
+			}
+			val, ok := oteltest.Attribute(recorded, ti.baggageItemName)
+			if !ok || ti.baggageItemValue != val.AsString() {
 				t.Error("couldn't set span tag from baggage item")
 			}
 		})

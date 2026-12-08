@@ -9,13 +9,12 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
 	hostPred "github.com/zalando/skipper/predicates/host"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
+	"go.opentelemetry.io/otel/trace"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -48,10 +47,10 @@ type context struct {
 	startServe           time.Time
 	clientTraceTime      time.Time
 	metrics              *filterMetrics
-	tracer               opentracing.Tracer
-	initialSpan          opentracing.Span
-	proxySpan            opentracing.Span
-	parentSpan           opentracing.Span
+	tracer               trace.Tracer
+	initialSpan          trace.Span
+	proxySpan            trace.Span
+	parentSpan           trace.Span
 	proxy                *Proxy
 	routeLookup          *routing.RouteLookup
 	cancelBackendContext stdlibcontext.CancelFunc
@@ -237,12 +236,12 @@ func (c *context) OriginalResponse() *http.Response    { return c.originalRespon
 func (c *context) OutgoingHost() string                { return c.outgoingHost }
 func (c *context) SetOutgoingHost(h string)            { c.outgoingHost = h }
 func (c *context) Metrics() filters.Metrics            { return c.metrics }
-func (c *context) Tracer() opentracing.Tracer          { return c.tracer }
-func (c *context) ParentSpan() opentracing.Span        { return c.parentSpan }
+func (c *context) Tracer() trace.Tracer                { return c.tracer }
+func (c *context) ParentSpan() trace.Span              { return c.parentSpan }
 
 func (c *context) Logger() filters.FilterContextLogger {
 	if c.logger == nil {
-		traceID := tracing.GetTraceID(c.initialSpan)
+		traceID := getTraceID(c.initialSpan)
 		if traceID != "" && c.application != "" {
 			c.logger = log.WithFields(log.Fields{"application": c.application, "trace_id": traceID})
 		} else if traceID != "" {
@@ -332,8 +331,8 @@ func (c *context) Split() (filters.FilterContext, error) {
 		c.Logger().Errorf("context: failed to clone request: %v", err)
 		return nil, err
 	}
-	serverSpan := opentracing.SpanFromContext(originalRequest.Context())
-	cr = cr.WithContext(opentracing.ContextWithSpan(cr.Context(), serverSpan))
+	serverSpan := trace.SpanFromContext(originalRequest.Context())
+	cr = cr.WithContext(trace.ContextWithSpan(cr.Context(), serverSpan))
 	cr = cr.WithContext(routing.NewContext(cr.Context()))
 	originalRequest.Body = body
 	cc.request = cr
@@ -349,8 +348,16 @@ func (c *context) LoopbackWithResponse() {
 }
 
 func (c *context) loopbackInternal(discardResponse bool) {
-	loopSpan := c.tracer.StartSpan(c.proxy.tracing.initialOperationName, opentracing.ChildOf(c.parentSpan.Context()))
-	defer loopSpan.Finish()
+	if c.proxySpan != nil {
+		c.proxySpan.End()
+		c.proxySpan = nil
+	}
+	parentCtx := c.request.Context()
+	if c.parentSpan != nil {
+		parentCtx = trace.ContextWithSpan(parentCtx, c.parentSpan)
+	}
+	_, loopSpan := c.tracer.Start(parentCtx, c.proxy.tracing.initialOperationName)
+	defer loopSpan.End()
 	err := c.proxy.do(c, loopSpan)
 	if discardResponse && c.response != nil && c.response.Body != nil {
 		if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
@@ -366,7 +373,8 @@ func (c *context) loopbackInternal(discardResponse bool) {
 	}
 
 	if c.proxySpan != nil {
-		c.proxySpan.Finish()
+		c.proxySpan.End()
+		c.proxySpan = nil
 	}
 
 	perr, ok := err.(*proxyError)

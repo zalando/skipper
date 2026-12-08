@@ -4,7 +4,9 @@ import (
 	"math/rand/v2"
 	"sync"
 
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/routing"
 )
@@ -21,7 +23,7 @@ func (h *healthyEndpoints) filterHealthyEndpoints(ctx *context, endpoints []rout
 		return endpoints
 	}
 
-	span := ot.SpanFromContext(ctx.request.Context())
+	span := trace.SpanFromContext(ctx.request.Context())
 
 	h.mu.Lock()
 	random := h.rnd.Float64()
@@ -42,24 +44,26 @@ func (h *healthyEndpoints) filterHealthyEndpoints(ctx *context, endpoints []rout
 		}
 
 		if float64(unhealthyEndpointsCount) > maxUnhealthyEndpointsCount {
-			if span != nil {
-				span.SetTag("phc.endpoints.insufficient", true)
+			if span.SpanContext().IsValid() {
+				span.SetAttributes(attribute.Bool("phc.endpoints.insufficient", true))
 			}
 			return endpoints
 		}
 	}
 
 	if len(filtered) == 0 {
-		if span != nil {
-			span.SetTag("phc.endpoints.insufficient", true)
+		if span.SpanContext().IsValid() {
+			span.SetAttributes(attribute.Bool("phc.endpoints.insufficient", true))
 		}
 		return endpoints
 	}
 
 	if len(filtered) < len(endpoints) {
-		if span != nil {
-			span.SetTag("phc.endpoints.dropped", true)
-			span.SetTag("phc.endpoints.dropped.count", unhealthyEndpointsCount)
+		if span.SpanContext().IsValid() {
+			span.SetAttributes(
+				attribute.Bool("phc.endpoints.dropped", true),
+				attribute.Int("phc.endpoints.dropped.count", unhealthyEndpointsCount),
+			)
 		}
 		metrics.IncCounter("passive-health-check.requests.passed")
 	}

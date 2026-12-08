@@ -3,18 +3,19 @@ package ratelimit
 import (
 	"context"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
-func setError(span opentracing.Span, typ, msg string, tagValue string) {
+func setError(span trace.Span, typ, msg string, tagValue string) {
 	if span != nil {
-		ext.Error.Set(span, true)
-		span.SetTag(typ+".error", tagValue)
-		span.LogKV("log", msg)
+		span.SetStatus(codes.Error, msg)
+		span.SetAttributes(attribute.Bool("error", true), attribute.String(typ+".error", tagValue))
+		span.AddEvent("log", trace.WithAttributes(attribute.String("message", msg)))
 	}
 }
 
-func parentSpan(ctx context.Context) opentracing.Span {
-	return opentracing.SpanFromContext(ctx)
+func hasParentSpan(ctx context.Context) bool {
+	return trace.SpanContextFromContext(ctx).IsValid()
 }

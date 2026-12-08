@@ -6,10 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/annotate"
 	"github.com/zalando/skipper/jwt"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type (
@@ -102,8 +103,8 @@ func (f *jwtMetricsFilter) Response(ctx filters.FilterContext) {
 
 		ctx.Metrics().IncCounter(prefix + metric)
 
-		if span := opentracing.SpanFromContext(ctx.Request().Context()); span != nil {
-			span.SetTag("jwt", metric)
+		if span := trace.SpanFromContext(ctx.Request().Context()); span.SpanContext().IsValid() {
+			span.SetAttributes(attribute.String("jwt", metric))
 		}
 	}
 

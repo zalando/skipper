@@ -34,12 +34,12 @@ import (
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/metrics/metricstest"
 	skpnet "github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/ratelimit"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/scheduler"
 	"github.com/zalando/skipper/secrets/certregistry"
-	"github.com/zalando/skipper/tracing/tracingtest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -252,36 +252,6 @@ func TestIsL2CacheMiss(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestOptionsOpenTracingTracerInstanceOverridesOpenTracing(t *testing.T) {
-	tracer := tracingtest.NewTracer()
-	o := Options{
-		OpenTracingTracer: tracer,
-		OpenTracing:       []string{"noop"},
-	}
-
-	tr, err := o.openTracingTracerInstance()
-	assert.NoError(t, err)
-	assert.Same(t, tracer, tr)
-}
-
-func TestOptionsOpenTracingTracerInstanceFallbacksToOpenTracingWhenTracerIsNil(t *testing.T) {
-	o := Options{
-		OpenTracing: []string{"noop"},
-	}
-
-	tr, err := o.openTracingTracerInstance()
-	assert.NoError(t, err)
-	assert.NotNil(t, tr)
-}
-
-func TestOptionsOpenTracingTracerInstanceReturnsErrorWhenNoTracerConfigIsSpecified(t *testing.T) {
-	o := Options{}
-
-	tr, err := o.openTracingTracerInstance()
-	assert.Error(t, err)
-	assert.Nil(t, tr)
 }
 
 func TestOptionsTLSConfig(t *testing.T) {
@@ -792,10 +762,10 @@ func TestDataClients(t *testing.T) {
 		rt := routing.New(ro)
 		defer rt.Close()
 		<-rt.FirstLoad()
-		tracer := tracingtest.NewTracer()
+		tracer := oteltest.NewTracer()
 		pr := proxy.WithParams(proxy.Params{
-			Routing:     rt,
-			OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+			Routing: rt,
+			Tracing: &proxy.TracingParams{Tracer: tracer},
 		})
 		defer pr.Close()
 		lb := stdlibhttptest.NewServer(pr)
@@ -916,10 +886,10 @@ func TestDataClients(t *testing.T) {
 		rt := routing.New(ro)
 		defer rt.Close()
 		<-rt.FirstLoad()
-		tracer := tracingtest.NewTracer()
+		tracer := oteltest.NewTracer()
 		pr := proxy.WithParams(proxy.Params{
-			Routing:     rt,
-			OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+			Routing: rt,
+			Tracing: &proxy.TracingParams{Tracer: tracer},
 		})
 		defer pr.Close()
 		lb := stdlibhttptest.NewServer(pr)
@@ -1041,10 +1011,10 @@ func TestDataClients(t *testing.T) {
 		rt := routing.New(ro)
 		defer rt.Close()
 		<-rt.FirstLoad()
-		tracer := tracingtest.NewTracer()
+		tracer := oteltest.NewTracer()
 		pr := proxy.WithParams(proxy.Params{
-			Routing:     rt,
-			OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+			Routing: rt,
+			Tracing: &proxy.TracingParams{Tracer: tracer},
 		})
 		defer pr.Close()
 		lb := stdlibhttptest.NewServer(pr)

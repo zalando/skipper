@@ -20,7 +20,7 @@ func Test(t *testing.T) {
 
 	f.Request(&ctx)
 	bag := ctx.StateBag()
-	if bag[OpenTracingProxySpanKey] != spanName {
+	if bag[TracingProxySpanKey] != spanName {
 		t.Error("failed to set the span name")
 	}
 

@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/opentracing/opentracing-go/mocktracer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zalando/skipper/otel/oteltest"
 
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/openpolicyagent/defaults"
@@ -60,7 +60,7 @@ func TestNewOpenPolicyAgentWithBuildTag(t *testing.T) {
 			tc.options.OpenPolicyAgentMaxRequestBodySize = defaults.MaxRequestBodySize
 			tc.options.OpenPolicyAgentMaxMemoryBodyParsing = defaults.MaxMemoryBodyParsing
 			tc.options.OpenPolicyAgentRequestBodyBufferSize = defaults.RequestBodyBufferSize
-			opa, err := newOpenPolicyAgent(&tc.options, &mocktracer.MockTracer{}, metrics.NewMetrics(metrics.Options{}))
+			opa, err := newOpenPolicyAgent(&tc.options, oteltest.NewTracer(), metrics.NewMetrics(metrics.Options{}))
 			require.NoError(t, err)
 			defer opa.close()
 

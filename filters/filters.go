@@ -8,7 +8,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -111,18 +111,11 @@ type FilterContext interface {
 	// Allow filters to collect metrics other than the default metrics (Filter Request, Filter Response methods)
 	Metrics() Metrics
 
-	// Allow filters to add Tags, Baggage to the trace or set the ComponentName.
-	//
-	// Deprecated: OpenTracing is deprecated, see https://github.com/zalando/skipper/issues/2104.
-	// Use opentracing.SpanFromContext(ctx.Request().Context()).Tracer() to get the Tracer.
-	Tracer() opentracing.Tracer
+	// Tracer returns the OpenTelemetry tracer for this request.
+	Tracer() trace.Tracer
 
-	// Allow filters to create their own spans
-	//
-	// Deprecated: OpenTracing is deprecated, see https://github.com/zalando/skipper/issues/2104.
-	// Filter spans should be children of the request span,
-	// use opentracing.SpanFromContext(ctx.Request().Context()) to get it.
-	ParentSpan() opentracing.Span
+	// ParentSpan returns the parent OpenTelemetry span for this request.
+	ParentSpan() trace.Span
 
 	// Returns a clone of the FilterContext including a brand new request object.
 	// The stream body of the new request is shared with the original.

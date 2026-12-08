@@ -15,10 +15,10 @@ import (
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/filters/openpolicyagent"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 const (
@@ -615,7 +615,7 @@ func createOpaRegistry(t *testing.T, config OpaRegistryConfig) *openpolicyagent.
 	}
 
 	registryOpts := []func(*openpolicyagent.OpenPolicyAgentRegistry) error{
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithPreloadingEnabled(true),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...),
 		openpolicyagent.WithInstanceStartupTimeout(config.StartupTimeout),

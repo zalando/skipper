@@ -11,9 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	ot "github.com/opentracing/opentracing-go"
 	"go.opentelemetry.io/otel"
-	otBridge "go.opentelemetry.io/otel/bridge/opentracing"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -28,7 +26,6 @@ import (
 	"github.com/zalando/skipper/metrics"
 	sotel "github.com/zalando/skipper/otel"
 	"github.com/zalando/skipper/secrets/certregistry"
-	"github.com/zalando/skipper/tracing"
 )
 
 // RouteServer is used to serve eskip-formatted routes,
@@ -227,12 +224,12 @@ func addCustomerFilters(opts *skipper.Options) {
 	}
 	if opts.OAuthTokeninfoURL != "" {
 		tio := auth.TokeninfoOptions{
-			URL:                         opts.OAuthTokeninfoURL,
-			Timeout:                     opts.OAuthTokeninfoTimeout,
-			MaxIdleConns:                opts.IdleConnectionsPerHost,
-			CacheSize:                   opts.OAuthTokeninfoCacheSize,
-			CacheTTL:                    opts.OAuthTokeninfoCacheTTL,
-			OpenTracingClientTraceByTag: opts.OpenTracingClientTraceByTag,
+			URL:                     opts.OAuthTokeninfoURL,
+			Timeout:                 opts.OAuthTokeninfoTimeout,
+			MaxIdleConns:            opts.IdleConnectionsPerHost,
+			CacheSize:               opts.OAuthTokeninfoCacheSize,
+			CacheTTL:                opts.OAuthTokeninfoCacheTTL,
+			TracingClientTraceByTag: opts.TracingClientTraceByTag,
 		}
 		opts.CustomFilters = append(opts.CustomFilters,
 			auth.NewOAuthTokeninfoAllScopeWithOptions(tio),
@@ -244,50 +241,20 @@ func addCustomerFilters(opts *skipper.Options) {
 	}
 }
 
-func tracerInstance(o *skipper.Options) (ot.Tracer, func(context.Context) error, error) {
-	var (
-		otelTracer trace.Tracer
-		tracer     ot.Tracer
-		shutdown   func(context.Context) error
-		err        error
-	)
-
+func tracerInstance(o *skipper.Options) (trace.Tracer, func(context.Context) error, error) {
 	if o.OpenTelemetry != nil {
-		shutdown, err = sotel.Init(context.Background(), o.OpenTelemetry)
+		shutdown, err := sotel.Init(context.Background(), o.OpenTelemetry)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to setup OpenTelemetry: %w", err)
 		}
-
-		// Setup OpenTracing bridge tracer
-		bridgeTracer, wrapperTracerProvider := otBridge.NewTracerPair(otel.Tracer(otelTracerName))
-
-		bridgeTracer.SetWarningHandler(func(msg string) { log.Warnf("OpenTracing bridge warning: %s", msg) })
-		otel.SetTracerProvider(wrapperTracerProvider)
-
-		tracer = bridgeTracer
-		// Obtain tracer from wrappedTracerProvider
-		otelTracer = otel.Tracer(otelTracerName)
-	} else {
-		if o.OpenTracingTracer != nil {
-			tracer = o.OpenTracingTracer
-		} else {
-			opentracingOpts := o.OpenTracing
-			if len(opentracingOpts) == 0 {
-				opentracingOpts = []string{"noop"}
-			}
-			tracer, err = tracing.InitTracer(opentracingOpts)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed to setup OpenTracing: %w", err)
-			}
-		}
-		// Could be a noop tracer or a wrapper if library user configured OpenTracing bridge tracer
-		otelTracer = otel.Tracer(otelTracerName)
-		shutdown = func(context.Context) error { return nil }
+		return otel.Tracer(otelTracerName), shutdown, nil
 	}
 
-	_ = otelTracer // unused for now
+	if o.Tracer != nil {
+		return o.Tracer, func(context.Context) error { return nil }, nil
+	}
 
-	return tracer, shutdown, nil
+	return otel.Tracer(otelTracerName), func(context.Context) error { return nil }, nil
 }
 
 // StartUpdates starts the data source polling process.

@@ -78,15 +78,15 @@ func (spec *teeResponseSpec) CreateFilter(config []any) (filters.Filter, error) 
 	teeResponseClients.mu.Lock()
 	if cc, ok := teeResponseClients.store[u.Host]; !ok {
 		client = net.NewClient(net.Options{
-			Timeout:                 spec.options.Timeout,
-			TLSHandshakeTimeout:     spec.options.Timeout,
-			ResponseHeaderTimeout:   spec.options.Timeout,
-			MaxIdleConns:            spec.options.MaxIdleConns,
-			MaxIdleConnsPerHost:     spec.options.MaxIdleConnsPerHost,
-			IdleConnTimeout:         spec.options.IdleConnTimeout,
-			Tracer:                  spec.options.Tracer,
-			OpentracingComponentTag: "skipper",
-			OpentracingSpanName:     spec.Name(),
+			Timeout:               spec.options.Timeout,
+			TLSHandshakeTimeout:   spec.options.Timeout,
+			ResponseHeaderTimeout: spec.options.Timeout,
+			MaxIdleConns:          spec.options.MaxIdleConns,
+			MaxIdleConnsPerHost:   spec.options.MaxIdleConnsPerHost,
+			IdleConnTimeout:       spec.options.IdleConnTimeout,
+			Tracer:                spec.options.Tracer,
+			TracingComponentTag:   "skipper",
+			TracingSpanName:       spec.Name(),
 		})
 		teeResponseClients.store[u.Host] = client
 	} else {

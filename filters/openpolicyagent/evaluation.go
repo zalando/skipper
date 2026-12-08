@@ -16,7 +16,8 @@ import (
 	"github.com/open-policy-agent/opa/v1/server"
 	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/open-policy-agent/opa/v1/topdown/print"
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	pbstruct "google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/zalando/skipper/metrics"
@@ -42,9 +43,9 @@ func (opa *OpenPolicyAgentInstance) Eval(ctx context.Context, req *ext_authz_v3.
 		return nil, err
 	}
 
-	span := opentracing.SpanFromContext(ctx)
-	if span != nil {
-		span.SetTag("opa.decision_id", result.DecisionID)
+	span := trace.SpanFromContext(ctx)
+	if span.SpanContext().IsValid() {
+		span.SetAttributes(attribute.String("opa.decision_id", result.DecisionID))
 	}
 
 	var input map[string]any
@@ -80,7 +81,7 @@ func (opa *OpenPolicyAgentInstance) Eval(ctx context.Context, req *ext_authz_v3.
 		}
 
 		evalOpts := []rego.EvalOption{}
-		if span != nil && opa.registry.enablePrintTracing {
+		if span.SpanContext().IsValid() && opa.registry.enablePrintTracing {
 			evalOpts = append(evalOpts, rego.EvalPrintHook(&spanPrintHook{span: span}))
 		}
 		err = envoyauth.Eval(ctx, &evalContext{opa}, inputValue, result, evalOpts...)
@@ -158,10 +159,13 @@ func withDecisionID(decisionID string) func(*envoyauth.EvalResult) {
 }
 
 type spanPrintHook struct {
-	span opentracing.Span
+	span trace.Span
 }
 
 func (h *spanPrintHook) Print(pctx print.Context, msg string) error {
-	h.span.LogKV("event", "print", "opa.print.location", pctx.Location.String(), "message", msg)
+	h.span.AddEvent("print", trace.WithAttributes(
+		attribute.String("opa.print.location", pctx.Location.String()),
+		attribute.String("message", msg),
+	))
 	return nil
 }

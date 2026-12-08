@@ -16,11 +16,12 @@ import (
 	"sync"
 	"time"
 
-	opentracing "github.com/opentracing/opentracing-go"
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
 	skpnet "github.com/zalando/skipper/net"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -379,15 +380,15 @@ type cacheFilter struct {
 }
 
 // tagSpan sets cache_status and (when >= 0) cache_ttl_remaining_ms
-// on the active OpenTracing span. No-op when no span is present.
+// on the active OpenTelemetry span. No-op when no span is present.
 func tagSpan(ctx filters.FilterContext, status string, ttlRemainingMs int64) {
-	span := opentracing.SpanFromContext(ctx.Request().Context())
-	if span == nil {
+	span := trace.SpanFromContext(ctx.Request().Context())
+	if !span.SpanContext().IsValid() {
 		return
 	}
-	span.SetTag("cache_status", status)
+	span.SetAttributes(attribute.String("cache_status", status))
 	if ttlRemainingMs >= 0 {
-		span.SetTag("cache_ttl_remaining_ms", ttlRemainingMs)
+		span.SetAttributes(attribute.Int64("cache_ttl_remaining_ms", ttlRemainingMs))
 	}
 }
 

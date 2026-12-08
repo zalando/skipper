@@ -5,7 +5,12 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/plugins"
 	opatracing "github.com/open-policy-agent/opa/v1/tracing"
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/proxy"
 )
@@ -21,14 +26,14 @@ func init() {
 type tracingFactory struct{}
 
 type transport struct {
-	tracer     opentracing.Tracer
+	tracer     trace.Tracer
 	bundleName string
 	manager    *plugins.Manager
 
 	wrapped http.RoundTripper
 }
 
-func WithTracingOptTracer(tracer opentracing.Tracer) func(*transport) {
+func WithTracingOptTracer(tracer trace.Tracer) func(*transport) {
 	return func(t *transport) {
 		t.tracer = tracer
 	}
@@ -77,48 +82,54 @@ func (*tracingFactory) NewHandler(f http.Handler, label string, opts opatracing.
 func (tr *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 
-	spanOpts := []opentracing.StartSpanOption{opentracing.Tags{
-		proxy.HTTPMethodTag: req.Method,
-		proxy.HTTPUrlTag:    req.URL.String(),
-		proxy.HostnameTag:   req.Host,
-		proxy.HTTPPathTag:   req.URL.Path,
-		proxy.ComponentTag:  "skipper",
-		proxy.SpanKindTag:   proxy.SpanKindClient,
-	}}
-
-	var span opentracing.Span
-	if parentSpan := opentracing.SpanFromContext(ctx); parentSpan != nil {
-		spanOpts = append(spanOpts, opentracing.ChildOf(parentSpan.Context()))
-		span = parentSpan.Tracer().StartSpan(spanNameHttpOut, spanOpts...)
+	var tracer trace.Tracer
+	if parentSpan := trace.SpanFromContext(ctx); parentSpan.SpanContext().IsValid() {
+		tracer = tr.tracer
+		if tracer == nil {
+			tracer = parentSpan.TracerProvider().Tracer(spanNameEval)
+		}
 	} else if tr.tracer != nil {
-		span = tr.tracer.StartSpan(spanNameHttpOut, spanOpts...)
+		tracer = tr.tracer
 	}
 
-	if span == nil {
+	if tracer == nil {
 		return tr.wrapped.RoundTrip(req)
 	}
 
-	defer span.Finish()
+	ctx, span := tracer.Start(
+		ctx,
+		spanNameHttpOut,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String(proxy.HTTPMethodTag, req.Method),
+			attribute.String(proxy.HTTPUrlTag, req.URL.String()),
+			attribute.String(proxy.HostnameTag, req.Host),
+			attribute.String(proxy.HTTPPathTag, req.URL.Path),
+			attribute.String(proxy.ComponentTag, "skipper"),
+		),
+	)
+	defer span.End()
 
 	setSpanTags(span, tr.bundleName, tr.manager)
-	req = req.WithContext(opentracing.ContextWithSpan(ctx, span))
+	req = req.WithContext(ctx)
 
-	carrier := opentracing.HTTPHeadersCarrier(req.Header)
-	span.Tracer().Inject(span.Context(), opentracing.HTTPHeaders, carrier)
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 
 	resp, err := tr.wrapped.RoundTrip(req)
 
 	if err != nil {
-		span.SetTag("error", true)
-		span.LogKV("event", "error", "message", err.Error())
+		span.SetStatus(codes.Error, err.Error())
+		span.SetAttributes(attribute.Bool("error", true))
+		span.AddEvent("error", trace.WithAttributes(attribute.String("message", err.Error())))
 		return resp, err
 	}
 
-	span.SetTag(proxy.HTTPStatusCodeTag, resp.StatusCode)
+	span.SetAttributes(attribute.Int(proxy.HTTPStatusCodeTag, resp.StatusCode))
 
 	if resp.StatusCode > 399 {
-		span.SetTag("error", true)
-		span.LogKV("event", "error", "message", resp.Status)
+		span.SetStatus(codes.Error, resp.Status)
+		span.SetAttributes(attribute.Bool("error", true))
+		span.AddEvent("error", trace.WithAttributes(attribute.String("message", resp.Status)))
 	}
 
 	return resp, nil

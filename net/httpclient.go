@@ -16,8 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/secrets"
 )
@@ -149,7 +153,7 @@ func (cr *CertReloader) Close() {
 }
 
 // Client adds additional features like Bearer token injection, and
-// opentracing to the wrapped http.Client with the same interface as
+// OpenTelemetry tracing to the wrapped http.Client with the same interface as
 // http.Client from the stdlib.
 type Client struct {
 	once   sync.Once
@@ -160,7 +164,7 @@ type Client struct {
 }
 
 // NewClient creates a wrapped http.Client and uses Transport to
-// support OpenTracing. On teardown you have to use Close() to
+// support OpenTelemetry tracing. On teardown you have to use Close() to
 // not leak a goroutine.
 //
 // If secrets.SecretsReader is nil, but BearerTokenFile is not empty
@@ -286,10 +290,9 @@ func (c *Client) CloseIdleConnections() {
 
 // Options are mostly passed to the http.Transport of the same
 // name. Options.Timeout can be used as default for all timeouts, that
-// are not set. You can pass an opentracing.Tracer
-// https://pkg.go.dev/github.com/opentracing/opentracing-go#Tracer,
-// which can be nil to get the
-// https://pkg.go.dev/github.com/opentracing/opentracing-go#NoopTracer.
+// are not set. You can pass an OpenTelemetry trace.Tracer
+// https://pkg.go.dev/go.opentelemetry.io/otel/trace#Tracer,
+// which can be nil to get a no-op tracer.
 type Options struct {
 	// Transport see https://golang.org/pkg/net/http/#Transport
 	// In case Transport is not nil, the Transport arguments are used below.
@@ -341,17 +344,20 @@ type Options struct {
 	ExpectContinueTimeout time.Duration
 
 	// Tracer instance, can be nil to not enable tracing
-	Tracer opentracing.Tracer
-	// OpentracingComponentTag sets component tag for all requests
-	OpentracingComponentTag string
-	// OpentracingSpanName sets span name for all requests
-	OpentracingSpanName string
-	// OpentracingEventsByTag is used to propagate measurements by
-	// OT/OTel Tags/attributes instead of span events. Span events
+	Tracer trace.Tracer
+	// Propagator injects trace context into outgoing HTTP request headers.
+	// Defaults to otel.GetTextMapPropagator() when nil.
+	Propagator propagation.TextMapPropagator
+	// TracingComponentTag sets component tag for all requests
+	TracingComponentTag string
+	// TracingSpanName sets span name for all requests
+	TracingSpanName string
+	// TracingEventsByTag is used to propagate measurements by
+	// OTel attributes instead of span events. Span events
 	// is the default. Some tracing providers have higher costs
 	// for events, others for attributes, so choose based on your
 	// needs.
-	OpentracingEventsByTag bool
+	TracingEventsByTag bool
 
 	// BearerTokenFile injects bearer token read from file, which
 	// file path is the given string. In case SecretsReader is
@@ -395,7 +401,8 @@ type Transport struct {
 	once             sync.Once
 	quit             chan struct{}
 	tr               *http.Transport
-	tracer           opentracing.Tracer
+	tracer           trace.Tracer
+	propagator       propagation.TextMapPropagator
 	clientTraceByTag bool
 	spanName         string
 	componentName    string
@@ -411,7 +418,7 @@ type Transport struct {
 func NewTransport(options Options) *Transport {
 	// set default tracer
 	if options.Tracer == nil {
-		options.Tracer = &opentracing.NoopTracer{}
+		options.Tracer = noop.NewTracerProvider().Tracer("")
 	}
 
 	// set timeout defaults
@@ -479,17 +486,18 @@ func NewTransport(options Options) *Transport {
 		quit:             make(chan struct{}),
 		tr:               htransport,
 		tracer:           options.Tracer,
+		propagator:       options.Propagator,
 		beforeSend:       options.BeforeSend,
 		afterResponse:    options.AfterResponse,
-		clientTraceByTag: options.OpentracingEventsByTag,
+		clientTraceByTag: options.TracingEventsByTag,
 	}
 
 	if t.tracer != nil {
-		if options.OpentracingComponentTag != "" {
-			t = WithComponentTag(t, options.OpentracingComponentTag)
+		if options.TracingComponentTag != "" {
+			t = WithComponentTag(t, options.TracingComponentTag)
 		}
-		if options.OpentracingSpanName != "" {
-			t = WithSpanName(t, options.OpentracingSpanName)
+		if options.TracingSpanName != "" {
+			t = WithSpanName(t, options.TracingSpanName)
 		}
 	}
 
@@ -542,6 +550,7 @@ func (t *Transport) shallowCopy() *Transport {
 		quit:             t.quit,
 		tr:               t.tr,
 		tracer:           t.tracer,
+		propagator:       t.propagator,
 		clientTraceByTag: t.clientTraceByTag,
 		spanName:         t.spanName,
 		componentName:    t.componentName,
@@ -565,18 +574,18 @@ func (t *Transport) CloseIdleConnections() {
 // tracing: DNS, TCP/IP, TLS handshake, connection pool access. Client
 // traces are added as logs into the created span.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	var span opentracing.Span
+	var span trace.Span
 	var roundTripStart time.Time
 	if t.spanName != "" {
 		req, span = t.injectSpan(req)
-		defer span.Finish()
+		defer span.End()
 		if t.clientTraceByTag {
 			roundTripStart = time.Now()
 			ctx := context.WithValue(req.Context(), clientTraceTime, roundTripStart)
 			req = injectClientTraceByTag(ctx, req, span)
 		} else {
 			req = injectClientTraceByEvent(req, span)
-			span.LogKV("http_do", "start")
+			span.AddEvent("http_do", trace.WithAttributes(attribute.String("http_do", "start")))
 		}
 	}
 	if t.bearerToken != "" {
@@ -591,119 +600,123 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if span != nil {
 		if t.clientTraceByTag {
-			span.SetTag("http_do", time.Since(roundTripStart).Microseconds())
+			span.SetAttributes(attribute.Int64("http_do", time.Since(roundTripStart).Microseconds()))
 		} else {
-			span.LogKV("http_do", "stop")
+			span.AddEvent("http_do", trace.WithAttributes(attribute.String("http_do", "stop")))
 		}
 		if rsp != nil {
-			ext.HTTPStatusCode.Set(span, uint16(rsp.StatusCode))
+			span.SetAttributes(attribute.Int("http.status_code", rsp.StatusCode))
 		}
 	}
 
 	return rsp, err
 }
 
-func (t *Transport) injectSpan(req *http.Request) (*http.Request, opentracing.Span) {
-	spanOpts := []opentracing.StartSpanOption{opentracing.Tags{
-		string(ext.Component):  t.componentName,
-		string(ext.SpanKind):   SpanKindClient,
-		string(ext.HTTPMethod): req.Method,
-		string(ext.HTTPUrl):    req.URL.String(),
-	}}
-	if parentSpan := opentracing.SpanFromContext(req.Context()); parentSpan != nil {
-		spanOpts = append(spanOpts, opentracing.ChildOf(parentSpan.Context()))
-	}
-	span := t.tracer.StartSpan(t.spanName, spanOpts...)
-	req = req.WithContext(opentracing.ContextWithSpan(req.Context(), span))
+func (t *Transport) injectSpan(req *http.Request) (*http.Request, trace.Span) {
+	ctx, span := t.tracer.Start(
+		req.Context(),
+		t.spanName,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("component", t.componentName),
+			attribute.String("http.method", req.Method),
+			attribute.String("http.url", req.URL.String()),
+		),
+	)
+	req = req.WithContext(ctx)
 
-	_ = t.tracer.Inject(span.Context(), opentracing.HTTPHeaders, opentracing.HTTPHeadersCarrier(req.Header))
+	propagator := t.propagator
+	if propagator == nil {
+		propagator = otel.GetTextMapPropagator()
+	}
+	propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
 
 	return req, span
 }
 
-func injectClientTraceByTag(ctx context.Context, req *http.Request, span opentracing.Span) *http.Request {
-	trace := &httptrace.ClientTrace{
+func injectClientTraceByTag(ctx context.Context, req *http.Request, span trace.Span) *http.Request {
+	clientTrace := &httptrace.ClientTrace{
 		DNSDone: func(httptrace.DNSDoneInfo) {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceDNS, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceDNS, time.Since(t).Nanoseconds()))
 		},
 		ConnectDone: func(string, string, error) {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceConnect, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceConnect, time.Since(t).Nanoseconds()))
 		},
 		TLSHandshakeDone: func(tls.ConnectionState, error) {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceTLS, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceTLS, time.Since(t).Nanoseconds()))
 		},
 		GotConn: func(httptrace.GotConnInfo) {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceGetConn, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceGetConn, time.Since(t).Nanoseconds()))
 		},
 		Got100Continue: func() {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceGot100Continue, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceGot100Continue, time.Since(t).Nanoseconds()))
 		},
 		WroteHeaders: func() {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceWroteHeaders, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceWroteHeaders, time.Since(t).Nanoseconds()))
 		},
 		WroteRequest: func(wri httptrace.WroteRequestInfo) {
 			if wri.Err != nil {
-				span.LogKV(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))))
 			} else {
 				t := ctx.Value(clientTraceTime).(time.Time)
-				span.SetTag(ClientTraceWroteRequest, time.Since(t))
+				span.SetAttributes(attribute.Int64(ClientTraceWroteRequest, time.Since(t).Nanoseconds()))
 			}
 		},
 		GotFirstResponseByte: func() {
 			t := ctx.Value(clientTraceTime).(time.Time)
-			span.SetTag(ClientTraceGotFirstByte, time.Since(t))
+			span.SetAttributes(attribute.Int64(ClientTraceGotFirstByte, time.Since(t).Nanoseconds()))
 		},
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), clientTrace))
 }
 
-func injectClientTraceByEvent(req *http.Request, span opentracing.Span) *http.Request {
-	trace := &httptrace.ClientTrace{
+func injectClientTraceByEvent(req *http.Request, span trace.Span) *http.Request {
+	clientTrace := &httptrace.ClientTrace{
 		DNSStart: func(httptrace.DNSStartInfo) {
-			span.LogKV(ClientTraceDNS, StartEvent)
+			span.AddEvent(ClientTraceDNS, trace.WithAttributes(attribute.String(ClientTraceDNS, StartEvent)))
 		},
 		DNSDone: func(httptrace.DNSDoneInfo) {
-			span.LogKV(ClientTraceDNS, EndEvent)
+			span.AddEvent(ClientTraceDNS, trace.WithAttributes(attribute.String(ClientTraceDNS, EndEvent)))
 		},
 		ConnectStart: func(string, string) {
-			span.LogKV(ClientTraceConnect, StartEvent)
+			span.AddEvent(ClientTraceConnect, trace.WithAttributes(attribute.String(ClientTraceConnect, StartEvent)))
 		},
 		ConnectDone: func(string, string, error) {
-			span.LogKV(ClientTraceConnect, EndEvent)
+			span.AddEvent(ClientTraceConnect, trace.WithAttributes(attribute.String(ClientTraceConnect, EndEvent)))
 		},
 		TLSHandshakeStart: func() {
-			span.LogKV(ClientTraceTLS, StartEvent)
+			span.AddEvent(ClientTraceTLS, trace.WithAttributes(attribute.String(ClientTraceTLS, StartEvent)))
 		},
 		TLSHandshakeDone: func(tls.ConnectionState, error) {
-			span.LogKV(ClientTraceTLS, EndEvent)
+			span.AddEvent(ClientTraceTLS, trace.WithAttributes(attribute.String(ClientTraceTLS, EndEvent)))
 		},
 		GetConn: func(string) {
-			span.LogKV(ClientTraceGetConn, StartEvent)
+			span.AddEvent(ClientTraceGetConn, trace.WithAttributes(attribute.String(ClientTraceGetConn, StartEvent)))
 		},
 		GotConn: func(httptrace.GotConnInfo) {
-			span.LogKV(ClientTraceGetConn, EndEvent)
+			span.AddEvent(ClientTraceGetConn, trace.WithAttributes(attribute.String(ClientTraceGetConn, EndEvent)))
 		},
 		WroteHeaders: func() {
-			span.LogKV(ClientTraceWroteHeaders, EndEvent)
+			span.AddEvent(ClientTraceWroteHeaders, trace.WithAttributes(attribute.String(ClientTraceWroteHeaders, EndEvent)))
 		},
 		WroteRequest: func(wri httptrace.WroteRequestInfo) {
 			if wri.Err != nil {
-				span.LogKV(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, ensureUTF8(wri.Err.Error()))))
 			} else {
-				span.LogKV(ClientTraceWroteRequest, EndEvent)
+				span.AddEvent(ClientTraceWroteRequest, trace.WithAttributes(attribute.String(ClientTraceWroteRequest, EndEvent)))
 			}
 		},
 		GotFirstResponseByte: func() {
-			span.LogKV(ClientTraceGotFirstByte, EndEvent)
+			span.AddEvent(ClientTraceGotFirstByte, trace.WithAttributes(attribute.String(ClientTraceGotFirstByte, EndEvent)))
 		},
 	}
-	return req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	return req.WithContext(httptrace.WithClientTrace(req.Context(), clientTrace))
 }
 
 func ensureUTF8(s string) string {

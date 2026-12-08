@@ -5,12 +5,12 @@ package skipper
 import (
 	"errors"
 
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/metrics"
 )
 
-func newOpenPolicyAgent(o *Options, _ ot.Tracer, _ metrics.Metrics) (*openPolicyAgent, error) {
+func newOpenPolicyAgent(o *Options, _ trace.Tracer, _ metrics.Metrics) (*openPolicyAgent, error) {
 	if o.EnableOpenPolicyAgent {
 		return nil, errors.New("skipper was built without Open Policy Agent support, rebuild with -tags opa")
 	}

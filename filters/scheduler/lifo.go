@@ -5,10 +5,11 @@ import (
 	"time"
 
 	"github.com/aryszka/jobqueue"
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/scheduler"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type (
@@ -378,8 +379,9 @@ func request(q *scheduler.Queue, key string, ctx filters.FilterContext) {
 
 	done, err := q.Wait()
 	if err != nil {
-		if span := opentracing.SpanFromContext(ctx.Request().Context()); span != nil {
-			ext.Error.Set(span, true)
+		if span := trace.SpanFromContext(ctx.Request().Context()); span.SpanContext().IsValid() {
+			span.SetStatus(codes.Error, err.Error())
+			span.SetAttributes(attribute.Bool("error", true))
 		}
 		switch err {
 		case jobqueue.ErrStackFull:
