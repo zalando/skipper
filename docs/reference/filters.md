@@ -354,7 +354,7 @@ decodeBase64RequestHeader("Authorization", 1) //
 
 ### decodeBase64ResponseHeader
 
-Similar to [decodeBase64RequestHeader](#decodeBase64RequestHeader) on response headers.
+Similar to [decodeBase64RequestHeader](#decodebase64requestheader) on response headers.
 
 ### encodeBase64RequestHeader
 
@@ -370,7 +370,7 @@ encodeBase64RequestHeader("Authorization", 1)
 
 ### encodeBase64ResponseHeader
 
-Similar to [encodeBase64RequestHeader](#encodeBase64RequestHeader) on response headers.
+Similar to [encodeBase64RequestHeader](#encodebase64requestheader) on response headers.
 
 ### encodeRequestHeader
 

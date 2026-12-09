@@ -201,7 +201,7 @@ The request path in this predicate is not normalized so it can contain double sl
 
 Because Skipper does not use Go's `http.ServeMux`, double slashes in the request path are **not**
 redirected and are preserved in `URL.Path`. `UrlPathPrefix` can therefore match paths with double slashes.
-For paths containing percent-encoded characters such as `%2F`, use [UrlRawPathPrefix](#rawpathprefix).
+For paths containing percent-encoded characters such as `%2F`, use [UrlRawPathPrefix](#urlrawpathprefix).
 
 Parameters:
 
@@ -224,7 +224,7 @@ Similar to [PathRegexp](#pathregexp) but working on not normalized path data.
 Matches the decoded request path (`request.URL.Path`) against a regular expression.
 
 Because Skipper does not use Go's `http.ServeMux`, double slashes are preserved in `URL.Path` and
-can be matched with a regexp. For percent-encoded characters such as `%2F`, use [UrlRawPathRegexp](#rawpathregexpmatch).
+can be matched with a regexp. For percent-encoded characters such as `%2F`, use [UrlRawPathRegexp](#urlrawpathregexpmatch).
 
 Parameters:
 
@@ -251,7 +251,7 @@ Matches if the **raw (URL-encoded) request path** (`request.URL.RawPath`) starts
 Falls back to `URL.Path` when the URL contains no percent-encoded characters.
 
 Use this specifically when the path contains percent-encoded reserved characters such as `%2F` (encoded
-slash) that Go's HTTP server decodes into `/` in `request.URL.Path`. For plain double slash matching, [UrlPathPrefix](#pathprefix)
+slash) that Go's HTTP server decodes into `/` in `request.URL.Path`. For plain double slash matching, [UrlPathPrefix](#urlpathprefix)
 is sufficient since double slashes are not percent-encoded and appear directly in `request.URL.Path`.
 
 Parameters:
@@ -283,7 +283,7 @@ Similar to [PathRegexp](#pathregexp) but matches against the **raw (URL-encoded)
 Falls back to `request.URL.Path` when the URL contains no percent-encoded characters.
 
 Use this specifically when you need regexp matching on paths containing percent-encoded reserved
-characters such as `%2F`. For plain double slashes, [UrlPathRegexp](#pathregexpmatch) is sufficient.
+characters such as `%2F`. For plain double slashes, [UrlPathRegexp](#urlpathregexpmatch) is sufficient.
 
 Parameters:
 
