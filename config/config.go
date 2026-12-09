@@ -80,59 +80,58 @@ type Config struct {
 	CompressEncodings                     *listFlag      `yaml:"compress-encodings"`
 
 	// logging, metrics, profiling, tracing:
-	EnablePrometheusMetrics             bool      `yaml:"enable-prometheus-metrics"`
-	EnablePrometheusStartLabel          bool      `yaml:"enable-prometheus-start-label"`
-	OpenTracing                         string    `yaml:"opentracing"`
-	OpenTracingInitialSpan              string    `yaml:"opentracing-initial-span"`
-	OpenTracingExcludedProxyTags        string    `yaml:"opentracing-excluded-proxy-tags"`
-	OpenTracingDisableFilterSpans       bool      `yaml:"opentracing-disable-filter-spans"`
-	OpentracingLogFilterLifecycleEvents bool      `yaml:"opentracing-log-filter-lifecycle-events"`
-	OpentracingLogStreamEvents          bool      `yaml:"opentracing-log-stream-events"`
-	OpenTracingClientTraceByTag         bool      `yaml:"opentracing-client-trace-by-tag"`
-	OpentracingBackendNameTag           bool      `yaml:"opentracing-backend-name-tag"`
-	MetricsListener                     string    `yaml:"metrics-listener"`
-	MetricsPrefix                       string    `yaml:"metrics-prefix"`
-	EnableProfile                       bool      `yaml:"enable-profile"`
-	BlockProfileRate                    int       `yaml:"block-profile-rate"`
-	MutexProfileFraction                int       `yaml:"mutex-profile-fraction"`
-	MemProfileRate                      int       `yaml:"memory-profile-rate"`
-	DebugGcMetrics                      bool      `yaml:"debug-gc-metrics"`
-	RuntimeMetrics                      bool      `yaml:"runtime-metrics"`
-	ServeRouteMetrics                   bool      `yaml:"serve-route-metrics"`
-	ServeRouteCounter                   bool      `yaml:"serve-route-counter"`
-	ServeHostMetrics                    bool      `yaml:"serve-host-metrics"`
-	ServeHostCounter                    bool      `yaml:"serve-host-counter"`
-	ServeMethodMetric                   bool      `yaml:"serve-method-metric"`
-	ServeStatusCodeMetric               bool      `yaml:"serve-status-code-metric"`
-	BackendHostMetrics                  bool      `yaml:"backend-host-metrics"`
-	BackendZoneMetrics                  bool      `yaml:"backend-zone-metrics"`
-	ProxyRequestMetrics                 bool      `yaml:"proxy-request-metrics"`
-	ProxyResponseMetrics                bool      `yaml:"proxy-response-metrics"`
-	AllFiltersMetrics                   bool      `yaml:"all-filters-metrics"`
-	CombinedResponseMetrics             bool      `yaml:"combined-response-metrics"`
-	RouteResponseMetrics                bool      `yaml:"route-response-metrics"`
-	RouteBackendErrorCounters           bool      `yaml:"route-backend-error-counters"`
-	RouteStreamErrorCounters            bool      `yaml:"route-stream-error-counters"`
-	RouteBackendMetrics                 bool      `yaml:"route-backend-metrics"`
-	RouteCreationMetrics                bool      `yaml:"route-creation-metrics"`
-	MetricsUseExpDecaySample            bool      `yaml:"metrics-exp-decay-sample"`
-	HistogramMetricBucketsString        string    `yaml:"histogram-metric-buckets"`
-	HistogramMetricBuckets              []float64 `yaml:"-"`
-	ResponseSizeBucketsString           string    `yaml:"response-size-buckets"`
-	ResponseSizeBuckets                 []float64 `yaml:"-"`
-	RequestSizeBucketsString            string    `yaml:"request-size-buckets"`
-	RequestSizeBuckets                  []float64 `yaml:"-"`
-	DisableMetricsCompat                bool      `yaml:"disable-metrics-compat"`
-	ApplicationLog                      string    `yaml:"application-log"`
-	ApplicationLogLevel                 log.Level `yaml:"-"`
-	ApplicationLogLevelString           string    `yaml:"application-log-level"`
-	ApplicationLogPrefix                string    `yaml:"application-log-prefix"`
-	ApplicationLogJSONEnabled           bool      `yaml:"application-log-json-enabled"`
-	AccessLog                           string    `yaml:"access-log"`
-	AccessLogDisabled                   bool      `yaml:"access-log-disabled"`
-	AccessLogJSONEnabled                bool      `yaml:"access-log-json-enabled"`
-	AccessLogStripQuery                 bool      `yaml:"access-log-strip-query"`
-	SuppressRouteUpdateLogs             bool      `yaml:"suppress-route-update-logs"`
+	EnablePrometheusMetrics         bool      `yaml:"enable-prometheus-metrics"`
+	EnablePrometheusStartLabel      bool      `yaml:"enable-prometheus-start-label"`
+	TracingInitialSpan              string    `yaml:"tracing-initial-span"`
+	TracingExcludedProxyTags        string    `yaml:"tracing-excluded-proxy-tags"`
+	TracingDisableFilterSpans       bool      `yaml:"tracing-disable-filter-spans"`
+	TracingLogFilterLifecycleEvents bool      `yaml:"tracing-log-filter-lifecycle-events"`
+	TracingLogStreamEvents          bool      `yaml:"tracing-log-stream-events"`
+	TracingClientTraceByTag         bool      `yaml:"tracing-client-trace-by-tag"`
+	TracingBackendNameTag           bool      `yaml:"tracing-backend-name-tag"`
+	MetricsListener                 string    `yaml:"metrics-listener"`
+	MetricsPrefix                   string    `yaml:"metrics-prefix"`
+	EnableProfile                   bool      `yaml:"enable-profile"`
+	BlockProfileRate                int       `yaml:"block-profile-rate"`
+	MutexProfileFraction            int       `yaml:"mutex-profile-fraction"`
+	MemProfileRate                  int       `yaml:"memory-profile-rate"`
+	DebugGcMetrics                  bool      `yaml:"debug-gc-metrics"`
+	RuntimeMetrics                  bool      `yaml:"runtime-metrics"`
+	ServeRouteMetrics               bool      `yaml:"serve-route-metrics"`
+	ServeRouteCounter               bool      `yaml:"serve-route-counter"`
+	ServeHostMetrics                bool      `yaml:"serve-host-metrics"`
+	ServeHostCounter                bool      `yaml:"serve-host-counter"`
+	ServeMethodMetric               bool      `yaml:"serve-method-metric"`
+	ServeStatusCodeMetric           bool      `yaml:"serve-status-code-metric"`
+	BackendHostMetrics              bool      `yaml:"backend-host-metrics"`
+	BackendZoneMetrics              bool      `yaml:"backend-zone-metrics"`
+	ProxyRequestMetrics             bool      `yaml:"proxy-request-metrics"`
+	ProxyResponseMetrics            bool      `yaml:"proxy-response-metrics"`
+	AllFiltersMetrics               bool      `yaml:"all-filters-metrics"`
+	CombinedResponseMetrics         bool      `yaml:"combined-response-metrics"`
+	RouteResponseMetrics            bool      `yaml:"route-response-metrics"`
+	RouteBackendErrorCounters       bool      `yaml:"route-backend-error-counters"`
+	RouteStreamErrorCounters        bool      `yaml:"route-stream-error-counters"`
+	RouteBackendMetrics             bool      `yaml:"route-backend-metrics"`
+	RouteCreationMetrics            bool      `yaml:"route-creation-metrics"`
+	MetricsUseExpDecaySample        bool      `yaml:"metrics-exp-decay-sample"`
+	HistogramMetricBucketsString    string    `yaml:"histogram-metric-buckets"`
+	HistogramMetricBuckets          []float64 `yaml:"-"`
+	ResponseSizeBucketsString       string    `yaml:"response-size-buckets"`
+	ResponseSizeBuckets             []float64 `yaml:"-"`
+	RequestSizeBucketsString        string    `yaml:"request-size-buckets"`
+	RequestSizeBuckets              []float64 `yaml:"-"`
+	DisableMetricsCompat            bool      `yaml:"disable-metrics-compat"`
+	ApplicationLog                  string    `yaml:"application-log"`
+	ApplicationLogLevel             log.Level `yaml:"-"`
+	ApplicationLogLevelString       string    `yaml:"application-log-level"`
+	ApplicationLogPrefix            string    `yaml:"application-log-prefix"`
+	ApplicationLogJSONEnabled       bool      `yaml:"application-log-json-enabled"`
+	AccessLog                       string    `yaml:"access-log"`
+	AccessLogDisabled               bool      `yaml:"access-log-disabled"`
+	AccessLogJSONEnabled            bool      `yaml:"access-log-json-enabled"`
+	AccessLogStripQuery             bool      `yaml:"access-log-strip-query"`
+	SuppressRouteUpdateLogs         bool      `yaml:"suppress-route-update-logs"`
 
 	OpenTelemetry *otel.Options `yaml:"open-telemetry"`
 
@@ -498,14 +497,13 @@ func NewConfig() *Config {
 
 	// logging, metrics, tracing:
 	flag.BoolVar(&cfg.EnablePrometheusMetrics, "enable-prometheus-metrics", false, "*Deprecated*: use metrics-flavour. Switch to Prometheus metrics format to expose metrics")
-	flag.StringVar(&cfg.OpenTracing, "opentracing", "noop", "list of arguments for opentracing (space separated), first argument is the tracer implementation")
-	flag.StringVar(&cfg.OpenTracingInitialSpan, "opentracing-initial-span", "ingress", "set the name of the initial, pre-routing, tracing span")
-	flag.StringVar(&cfg.OpenTracingExcludedProxyTags, "opentracing-excluded-proxy-tags", "", "set tags that should be excluded from spans created for proxy operation. must be a comma-separated list of strings.")
-	flag.BoolVar(&cfg.OpenTracingDisableFilterSpans, "opentracing-disable-filter-spans", false, "disable creation of spans representing request and response filters")
-	flag.BoolVar(&cfg.OpentracingLogFilterLifecycleEvents, "opentracing-log-filter-lifecycle-events", true, "enables the logs for request & response filters' lifecycle events that are marking start & end times.")
-	flag.BoolVar(&cfg.OpentracingLogStreamEvents, "opentracing-log-stream-events", true, "enables the logs for events marking the times response headers & payload are streamed to the client")
-	flag.BoolVar(&cfg.OpenTracingClientTraceByTag, "opentracing-client-trace-by-tag", false, "enables the logs for events marking the times response headers & payload are streamed to the client")
-	flag.BoolVar(&cfg.OpentracingBackendNameTag, "opentracing-backend-name-tag", false, "enables an additional tracing tag that contains a backend name for a route when it's available  (e.g. for RouteGroups) (default false)")
+	flag.StringVar(&cfg.TracingInitialSpan, "tracing-initial-span", "ingress", "set the name of the initial, pre-routing, tracing span")
+	flag.StringVar(&cfg.TracingExcludedProxyTags, "tracing-excluded-proxy-tags", "", "set tags that should be excluded from spans created for proxy operation. must be a comma-separated list of strings.")
+	flag.BoolVar(&cfg.TracingDisableFilterSpans, "tracing-disable-filter-spans", false, "disable creation of spans representing request and response filters")
+	flag.BoolVar(&cfg.TracingLogFilterLifecycleEvents, "tracing-log-filter-lifecycle-events", true, "enables the logs for request & response filters' lifecycle events that are marking start & end times.")
+	flag.BoolVar(&cfg.TracingLogStreamEvents, "tracing-log-stream-events", true, "enables the logs for events marking the times response headers & payload are streamed to the client")
+	flag.BoolVar(&cfg.TracingClientTraceByTag, "tracing-client-trace-by-tag", false, "enables recording client trace and lifecycle measurements as span attributes instead of span events")
+	flag.BoolVar(&cfg.TracingBackendNameTag, "tracing-backend-name-tag", false, "enables an additional tracing tag that contains a backend name for a route when it's available (e.g. for RouteGroups) (default false)")
 	flag.StringVar(&cfg.MetricsListener, "metrics-listener", ":9911", "network address used for exposing the /metrics endpoint. An empty value disables metrics iff support listener is also empty.")
 	flag.StringVar(&cfg.MetricsPrefix, "metrics-prefix", "skipper.", "allows setting a custom path prefix for metrics export")
 	flag.BoolVar(&cfg.EnableProfile, "enable-profile", false, "enable profile information on the metrics endpoint with path /pprof")
@@ -684,7 +682,7 @@ func NewConfig() *Config {
 	flag.DurationVar(&cfg.OpenPolicyAgentControlLoopInterval, "open-policy-agent-control-loop-interval", defaults.ControlLoopInterval, "Interval between the execution of the control loop. Only applies if the custom control loop is enabled")
 	flag.DurationVar(&cfg.OpenPolicyAgentControlLoopMaxJitter, "open-policy-agent-control-loop-max-jitter", defaults.ControlLoopMaxJitter, "Maximum jitter to add to the control loop interval. Only applies if the custom control loop is enabled")
 	flag.BoolVar(&cfg.EnableOpenPolicyAgentDataPreProcessingOptimization, "enable-open-policy-agent-data-preprocessing-optimization", false, "As a latency optimization, open policy agent will read values from in-memory storage as pre converted ASTs, removing conversion overhead at evaluation time. Currently experimental and if successful will be enabled by default")
-	flag.BoolVar(&cfg.EnableOpenPolicyAgentPrintTracing, "enable-open-policy-agent-print-tracing", false, "when enabled, OPA print() statements in policies are emitted as events on the OpenTracing span")
+	flag.BoolVar(&cfg.EnableOpenPolicyAgentPrintTracing, "enable-open-policy-agent-print-tracing", false, "when enabled, OPA print() statements in policies are emitted as events on the OpenTelemetry span")
 	flag.StringVar(&cfg.OpenPolicyAgentConfigTemplate, "open-policy-agent-config-template", "", "file containing a template for an Open Policy Agent configuration file that is interpolated for each OPA filter instance")
 	flag.StringVar(&cfg.OpenPolicyAgentEnvoyMetadata, "open-policy-agent-envoy-metadata", "", "JSON file containing meta-data passed as input for compatibility with Envoy policies in the format")
 	flag.DurationVar(&cfg.OpenPolicyAgentCleanerInterval, "open-policy-agent-cleaner-interval", defaults.CleanIdlePeriod, "Duration in seconds to wait before cleaning up unused opa instances")
@@ -1051,13 +1049,13 @@ func (c *Config) ToOptions() skipper.Options {
 		// logging, metrics, profiling, tracing:
 		EnablePrometheusMetrics:             c.EnablePrometheusMetrics,
 		EnablePrometheusStartLabel:          c.EnablePrometheusStartLabel,
-		OpenTracing:                         strings.Split(c.OpenTracing, " "),
-		OpenTracingInitialSpan:              c.OpenTracingInitialSpan,
-		OpenTracingExcludedProxyTags:        strings.Split(c.OpenTracingExcludedProxyTags, ","),
-		OpenTracingDisableFilterSpans:       c.OpenTracingDisableFilterSpans,
-		OpenTracingLogStreamEvents:          c.OpentracingLogStreamEvents,
-		OpenTracingClientTraceByTag:         c.OpenTracingClientTraceByTag,
-		OpenTracingLogFilterLifecycleEvents: c.OpentracingLogFilterLifecycleEvents,
+		TracingInitialSpan:                  c.TracingInitialSpan,
+		TracingExcludedProxyTags:            strings.Split(c.TracingExcludedProxyTags, ","),
+		TracingDisableFilterSpans:           c.TracingDisableFilterSpans,
+		TracingLogStreamEvents:              c.TracingLogStreamEvents,
+		TracingClientTraceByTag:             c.TracingClientTraceByTag,
+		TracingLogFilterLifecycleEvents:     c.TracingLogFilterLifecycleEvents,
+		TracingBackendNameTag:               c.TracingBackendNameTag,
 		MetricsPrefix:                       c.MetricsPrefix,
 		EnableProfile:                       c.EnableProfile,
 		BlockProfileRate:                    c.BlockProfileRate,

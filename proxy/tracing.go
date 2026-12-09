@@ -1,12 +1,17 @@
 package proxy
 
 import (
+	"fmt"
 	"time"
 
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/zalando/skipper/net"
-	"github.com/zalando/skipper/tracing"
 )
 
 const (
@@ -56,7 +61,8 @@ const (
 )
 
 type proxyTracing struct {
-	tracer                   ot.Tracer
+	tracer                   trace.Tracer
+	propagator               propagation.TextMapPropagator
 	initialOperationName     string
 	clientTraceByTag         bool
 	disableFilterSpans       bool
@@ -65,9 +71,9 @@ type proxyTracing struct {
 	excludeTags              map[string]bool
 }
 
-func newProxyTracing(p *OpenTracingParams) *proxyTracing {
+func newProxyTracing(p *TracingParams) *proxyTracing {
 	if p == nil {
-		p = &OpenTracingParams{}
+		p = &TracingParams{}
 	}
 
 	if p.InitialSpan == "" {
@@ -75,7 +81,7 @@ func newProxyTracing(p *OpenTracingParams) *proxyTracing {
 	}
 
 	if p.Tracer == nil {
-		p.Tracer = &ot.NoopTracer{}
+		p.Tracer = noop.NewTracerProvider().Tracer("")
 	}
 
 	excludedTags := map[string]bool{}
@@ -86,6 +92,7 @@ func newProxyTracing(p *OpenTracingParams) *proxyTracing {
 
 	return &proxyTracing{
 		tracer:                   p.Tracer,
+		propagator:               p.Propagator,
 		initialOperationName:     p.InitialSpan,
 		clientTraceByTag:         p.ClientTraceByTag,
 		disableFilterSpans:       p.DisableFilterSpans,
@@ -95,7 +102,48 @@ func newProxyTracing(p *OpenTracingParams) *proxyTracing {
 	}
 }
 
-func (pt *proxyTracing) logEvent(span ot.Span, eventName, eventValue string) {
+func (pt *proxyTracing) getPropagator(fallback propagation.TextMapPropagator) propagation.TextMapPropagator {
+	if pt.propagator != nil {
+		return pt.propagator
+	}
+	if global := otel.GetTextMapPropagator(); len(global.Fields()) > 0 {
+		return global
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return otel.GetTextMapPropagator()
+}
+
+func getTraceID(span trace.Span) string {
+	if span != nil {
+		if sc := span.SpanContext(); sc.HasTraceID() {
+			return sc.TraceID().String()
+		}
+	}
+	return ""
+}
+
+func toAttribute(key string, value any) attribute.KeyValue {
+	switch v := value.(type) {
+	case string:
+		return attribute.String(key, ensureUTF8(v))
+	case bool:
+		return attribute.Bool(key, v)
+	case int:
+		return attribute.Int(key, v)
+	case int64:
+		return attribute.Int64(key, v)
+	case uint16:
+		return attribute.Int(key, int(v))
+	case float64:
+		return attribute.Float64(key, v)
+	default:
+		return attribute.String(key, ensureUTF8(fmt.Sprint(v)))
+	}
+}
+
+func (pt *proxyTracing) logEvent(span trace.Span, eventName, eventValue string) {
 	if pt.clientTraceByTag {
 		pt.setTag(span, eventName, eventValue)
 	} else {
@@ -103,45 +151,42 @@ func (pt *proxyTracing) logEvent(span ot.Span, eventName, eventValue string) {
 	}
 }
 
-func (pt *proxyTracing) logError(span ot.Span, tag, message string) {
+func (pt *proxyTracing) logError(span trace.Span, tag, message string) {
 	if span == nil {
 		return
 	}
 	if pt.clientTraceByTag {
 		pt.setTag(span, tag, message)
 	} else {
-		span.LogKV("event", "error", "message", ensureUTF8(message))
+		span.AddEvent("error", trace.WithAttributes(attribute.String("message", ensureUTF8(message))))
 	}
 }
 
-func (pt *proxyTracing) logKV(span ot.Span, key string, value any) {
+func (pt *proxyTracing) logKV(span trace.Span, key string, value any) {
 	if span == nil {
 		return
 	}
-	if s, ok := value.(string); ok {
-		span.LogKV(key, ensureUTF8(s))
-	} else {
-		span.LogKV(key, value)
-	}
+	span.AddEvent(key, trace.WithAttributes(toAttribute(key, value)))
 }
 
-func (pt *proxyTracing) setTag(span ot.Span, key string, value any) *proxyTracing {
+func (pt *proxyTracing) setTag(span trace.Span, key string, value any) *proxyTracing {
 	if span == nil {
 		return pt
 	}
 
 	if !pt.excludeTags[key] {
-		if s, ok := value.(string); ok {
-			span.SetTag(key, ensureUTF8(s))
-		} else {
-			span.SetTag(key, value)
+		span.SetAttributes(toAttribute(key, value))
+		if key == ErrorTag {
+			if b, ok := value.(bool); ok && b {
+				span.SetStatus(codes.Error, "")
+			}
 		}
 	}
 
 	return pt
 }
 
-func (pt *proxyTracing) logStreamEvent(span ot.Span, eventName, eventValue string) {
+func (pt *proxyTracing) logStreamEvent(span trace.Span, eventName, eventValue string) {
 	if !pt.logStreamEvents {
 		return
 	}
@@ -153,7 +198,7 @@ func (pt *proxyTracing) startFilterTracing(operation string, ctx *context) *filt
 	if pt.disableFilterSpans {
 		return nil
 	}
-	span := tracing.CreateSpan(operation, ctx.request.Context(), pt.tracer)
+	_, span := pt.tracer.Start(ctx.request.Context(), operation)
 	ctx.parentSpan = span
 
 	return &filterTracing{
@@ -164,23 +209,23 @@ func (pt *proxyTracing) startFilterTracing(operation string, ctx *context) *filt
 }
 
 type filterTracing struct {
-	span             ot.Span
+	span             trace.Span
 	logEvents        bool
 	clientTraceByTag bool
 }
 
 func (ft *filterTracing) finish() {
 	if ft != nil {
-		ft.span.Finish()
+		ft.span.End()
 	}
 }
 
 func (ft *filterTracing) logStart(filterName string) {
 	if ft != nil && ft.logEvents {
 		if ft.clientTraceByTag {
-			ft.span.SetTag(filterName+FilterStartTagSuffix, time.Now().UnixMicro())
+			ft.span.SetAttributes(attribute.Int64(filterName+FilterStartTagSuffix, time.Now().UnixMicro()))
 		} else {
-			ft.span.LogKV(filterName, StartEvent)
+			ft.span.AddEvent(filterName, trace.WithAttributes(attribute.String(filterName, StartEvent)))
 		}
 	}
 }
@@ -188,9 +233,9 @@ func (ft *filterTracing) logStart(filterName string) {
 func (ft *filterTracing) logEnd(filterName string) {
 	if ft != nil && ft.logEvents {
 		if ft.clientTraceByTag {
-			ft.span.SetTag(filterName+FilterEndTagSuffix, time.Now().UnixMicro())
+			ft.span.SetAttributes(attribute.Int64(filterName+FilterEndTagSuffix, time.Now().UnixMicro()))
 		} else {
-			ft.span.LogKV(filterName, EndEvent)
+			ft.span.AddEvent(filterName, trace.WithAttributes(attribute.String(filterName, EndEvent)))
 		}
 	}
 }

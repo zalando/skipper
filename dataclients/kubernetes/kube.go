@@ -257,7 +257,7 @@ type Options struct {
 	// OriginMarker is *deprecated* and not used anymore. It will be deleted in v1.
 	OriginMarker bool
 
-	// If the OpenTracing tag containing RouteGroup backend name
+	// If the tracing tag containing RouteGroup backend name
 	// (using tracingTag filter) should be added to all routes
 	BackendNameTracingTag bool
 

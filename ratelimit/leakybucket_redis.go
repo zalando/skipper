@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/net"
@@ -52,13 +53,14 @@ func (b *ClusterLeakyBucket) Add(ctx context.Context, label string, increment in
 	}
 
 	now := b.now()
-	span := b.startSpan(ctx)
-	defer span.Finish()
+	ctx, span := b.startSpan(ctx)
+	defer span.End()
 	defer b.metrics.MeasureSince(leakyBucketMetricLatency, now)
 
 	added, retry, err = b.add(ctx, label, increment, now)
 	if err != nil {
-		ext.Error.Set(span, true)
+		span.SetStatus(codes.Error, err.Error())
+		span.SetAttributes(attribute.Bool("error", true))
 	}
 	return
 }
@@ -89,13 +91,11 @@ func (b *ClusterLeakyBucket) getBucketId(label string) string {
 	return leakyBucketRedisKeyPrefix + getHashedKey(b.labelPrefix+label)
 }
 
-func (b *ClusterLeakyBucket) startSpan(ctx context.Context) (span opentracing.Span) {
-	spanOpts := []opentracing.StartSpanOption{opentracing.Tags{
-		string(ext.Component): "skipper",
-		string(ext.SpanKind):  "client",
-	}}
-	if parent := opentracing.SpanFromContext(ctx); parent != nil {
-		spanOpts = append(spanOpts, opentracing.ChildOf(parent.Context()))
-	}
-	return b.ringClient.StartSpan(leakyBucketSpanName, spanOpts...)
+func (b *ClusterLeakyBucket) startSpan(ctx context.Context) (context.Context, trace.Span) {
+	return b.ringClient.StartSpan(
+		ctx,
+		leakyBucketSpanName,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("component", "skipper")),
+	)
 }

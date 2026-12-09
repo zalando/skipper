@@ -8,14 +8,16 @@ import (
 	"sync"
 	"time"
 
-	ot "github.com/opentracing/opentracing-go"
 	log "github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/auth"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
 )
 
 const (
@@ -42,7 +44,7 @@ type poller struct {
 	cloneRoute     []*eskip.Clone
 
 	// visibility
-	tracer              ot.Tracer
+	tracer              trace.Tracer
 	metrics             metrics.Metrics
 	isBalancedDataPlane func() bool
 }
@@ -62,18 +64,17 @@ func (p *poller) poll(wg *sync.WaitGroup) {
 	)
 
 	for {
-		span := tracing.CreateSpan("poll_routes", context.TODO(), p.tracer)
+		_, span := p.tracer.Start(context.Background(), "poll_routes")
 
 		routes, err := p.client.LoadAll()
 		if err != nil {
 			log.WithError(err).Error(LogRoutesFetchingFailed)
 			p.metrics.IncCounter("routes.fetch_errors")
 
-			span.SetTag("error", true)
-			span.LogKV(
-				"event", "error",
-				"message", fmt.Sprintf("%s: %s", LogRoutesFetchingFailed, err),
-			)
+			errMsg := fmt.Sprintf("%s: %s", LogRoutesFetchingFailed, err)
+			span.SetStatus(codes.Error, errMsg)
+			span.SetAttributes(attribute.Bool("error", true))
+			span.AddEvent("error", trace.WithAttributes(attribute.String("message", errMsg)))
 
 		} else {
 			balanced := p.isBalancedDataPlane()
@@ -86,7 +87,7 @@ func (p *poller) poll(wg *sync.WaitGroup) {
 
 				routes = p.process(routes)
 				routesCount := len(routes)
-				span.SetTag("routes.count", routesCount)
+				span.SetAttributes(attribute.Int("routes.count", routesCount))
 
 				switch {
 				case routesCount == 0:
@@ -102,18 +103,20 @@ func (p *poller) poll(wg *sync.WaitGroup) {
 					logger := log.WithFields(log.Fields{"count": routesCount, "bytes": routesBytes, "hash": routesHash})
 					if initialized {
 						logger.Info(LogRoutesInitialized)
-						span.SetTag("routes.initialized", true)
+						span.SetAttributes(attribute.Bool("routes.initialized", true))
 						p.setGaugeToCurrentTime("routes.initialized_timestamp")
 					}
 					if updated {
 						logger.Info(LogRoutesUpdated)
-						span.SetTag("routes.updated", true)
+						span.SetAttributes(attribute.Bool("routes.updated", true))
 						p.setGaugeToCurrentTime("routes.updated_timestamp")
 						p.metrics.UpdateGauge("routes.total", float64(routesCount))
 						p.metrics.UpdateGauge("routes.byte", float64(routesBytes))
 					}
-					span.SetTag("routes.bytes", routesBytes)
-					span.SetTag("routes.hash", routesHash)
+					span.SetAttributes(
+						attribute.Int("routes.bytes", routesBytes),
+						attribute.String("routes.hash", routesHash),
+					)
 
 					if updated && log.IsLevelEnabled(log.DebugLevel) {
 						routesByID := mapRoutes(routes)
@@ -123,15 +126,17 @@ func (p *poller) poll(wg *sync.WaitGroup) {
 				}
 			} else {
 				log.Info(LogRoutesNoChange)
-				span.SetTag("routes.updated", false)
-				span.SetTag("routes.count", len(lastRoutes))
+				span.SetAttributes(
+					attribute.Bool("routes.updated", false),
+					attribute.Int("routes.count", len(lastRoutes)),
+				)
 				if len(routes) == 0 {
 					p.handleEmptyRoutes()
 				}
 			}
 		}
 
-		span.Finish()
+		span.End()
 
 		select {
 		case <-p.quit:

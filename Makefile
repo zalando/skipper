@@ -169,10 +169,9 @@ vet: $(SOURCES) ## run Go vet
 # TODO(sszuecs) review disabling these checks, f.e.:
 # -ST1003 wrong naming convention Api vs API, Id vs ID
 # -ST1020 too many wrong comments on exported functions to fix right away
-# -SA1019 temporary because of otel bridgetracer deprecation
 staticcheck: $(SOURCES) ## run staticcheck
-	staticcheck -checks "all,-SA1019,-ST1003,-ST1020" ./...
-	staticcheck -tags opa -checks "all,-SA1019,-ST1003,-ST1020" .
+	staticcheck -checks "all,-ST1003,-ST1020" ./...
+	staticcheck -tags opa -checks "all,-ST1003,-ST1020" .
 
 .PHONY: gosec
 # TODO(sszuecs) review disabling these checks, f.e.:

@@ -6,7 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/zalando/skipper/filters"
@@ -20,11 +21,11 @@ const (
 type WebhookOptions struct {
 	Timeout      time.Duration
 	MaxIdleConns int
-	Tracer       opentracing.Tracer
+	Tracer       trace.Tracer
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 }
 
 type (
@@ -43,7 +44,7 @@ var webhookAuthClient map[string]*authClient = make(map[string]*authClient)
 // to validate authorization for requests via an
 // external web hook.
 func NewWebhook(timeout time.Duration) filters.Spec {
-	return WebhookWithOptions(WebhookOptions{Timeout: timeout, Tracer: opentracing.NoopTracer{}})
+	return WebhookWithOptions(WebhookOptions{Timeout: timeout, Tracer: noop.NewTracerProvider().Tracer("")})
 }
 
 // WebhookWithOptions creates a new auth filter specification
@@ -97,7 +98,7 @@ func (ws *webhookSpec) CreateFilter(args []any) (filters.Filter, error) {
 	var ac *authClient
 	var err error
 	if ac, ok = webhookAuthClient[s]; !ok {
-		ac, err = newAuthClient(s, webhookSpanName, ws.options.Timeout, ws.options.MaxIdleConns, ws.options.Tracer, ws.options.OpenTracingClientTraceByTag)
+		ac, err = newAuthClient(s, webhookSpanName, ws.options.Timeout, ws.options.MaxIdleConns, ws.options.Tracer, ws.options.TracingClientTraceByTag)
 		if err != nil {
 			return nil, filters.ErrInvalidFilterParameters
 		}

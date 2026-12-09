@@ -1,21 +1,22 @@
 package tracing
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/filtertest"
-	"github.com/zalando/skipper/tracing/tracingtest"
+	"github.com/zalando/skipper/otel/oteltest"
 )
 
 func TestTracingTagNil(t *testing.T) {
-	context := &filtertest.Context{
+	ctx := &filtertest.Context{
 		FRequest: &http.Request{},
 	}
-	context.FRequest = context.FRequest.WithContext(opentracing.ContextWithSpan(context.FRequest.Context(), nil))
 
 	s := NewTag()
 	f, err := s.CreateFilter([]any{"test_tag", "foo"})
@@ -23,11 +24,11 @@ func TestTracingTagNil(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.Request(context)
+	f.Request(ctx)
 
-	span := opentracing.SpanFromContext(context.Request().Context())
-	if span != nil {
-		t.Errorf("span should be nil, but is '%v'", span)
+	span := trace.SpanFromContext(ctx.Request().Context())
+	if span.SpanContext().IsValid() {
+		t.Errorf("span should not be valid, but is '%v'", span)
 	}
 }
 
@@ -196,7 +197,8 @@ func TestTagCreateFilter(t *testing.T) {
 }
 
 func TestTracingTag(t *testing.T) {
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	for _, ti := range []struct {
 		name     string
@@ -305,11 +307,11 @@ func TestTracingTag(t *testing.T) {
 	},
 	} {
 		t.Run(ti.name, func(t *testing.T) {
-			span := tracer.StartSpan("proxy").(*tracingtest.MockSpan)
-			defer span.Finish()
+			tracer.Reset()
+			spanCtx, span := tracer.Start(ti.context.FRequest.Context(), "proxy")
 
 			requestContext := &filtertest.Context{
-				FRequest: ti.context.FRequest.WithContext(opentracing.ContextWithSpan(ti.context.FRequest.Context(), span)),
+				FRequest: ti.context.FRequest.WithContext(spanCtx),
 			}
 
 			fEskip := eskip.MustParseFilters(ti.doc)[0]
@@ -334,8 +336,19 @@ func TestTracingTag(t *testing.T) {
 
 			f.Response(requestContext)
 
-			if got := span.Tag(ti.tagName); got != ti.expected {
-				t.Errorf("unexpected tag %q value '%v' != '%v'", ti.tagName, got, ti.expected)
+			span.End()
+
+			recorded := tracer.FindSpan("proxy")
+			if recorded == nil {
+				t.Fatal("span not found")
+			}
+			val, ok := oteltest.Attribute(recorded, ti.tagName)
+			if ti.expected == nil {
+				if ok {
+					t.Errorf("unexpected tag %q value '%v', want none", ti.tagName, val.AsString())
+				}
+			} else if !ok || val.AsString() != ti.expected {
+				t.Errorf("unexpected tag %q value '%v' != '%v'", ti.tagName, val.AsString(), ti.expected)
 			}
 		})
 	}

@@ -20,15 +20,13 @@ the content of the request or response.  A route can point to a
 backend, it can be a `<shunt>`, meaning that skipper serves the requests
 for the route, a `<loopback>`, meaning that the requests will be
 matched against the routing table again after filters have modified
-them, or a `<dynamic>`, meaning that the target url can be set dynamically 
-by a filter (e.g. [setDynamicBackendUrl](filters.md#setdynamicbackendurl)). 
-
-[Opentracing API](http://opentracing.io/) is supported via
-[skipper-plugins](https://github.com/skipper-plugins/opentracing). For
-example [Jaeger](https://github.com/jaegertracing/jaeger) is supported.
+them, or a `<dynamic>`, meaning that the target url can be set dynamically
+by a filter (e.g. [setDynamicBackendUrl](filters.md#setdynamicbackendurl)).
 
 Skipper has a rich set of metrics that are exposed as json, but can be
 exported in [Prometheus](https://prometheus.io) format.
+
+[OpenTelemetry](https://opentelemetry.io/) support including metrics and tracing.
 
 ![Skipper's architecture ](../img/architecture.svg)
 
@@ -40,7 +38,7 @@ is basically a middleware for the `proxy` providing access logs and
 both implement the plain Go [http.Handler interface](https://golang.org/pkg/net/http/#Handler).
 
 For each incoming `http.Request` the `proxy` will create a request
-context and enhance it with an [Opentracing API](http://opentracing.io/) Span.
+context and enhance it with an [OpenTelemetry API](https://pkg.go.dev/go.opentelemetry.io/otel/) Span.
 It will check proxy global ratelimits first and after that lookup the
 route in the routing table. After that skipper will apply all request
 filters, that can modify the `http.Request`. It will then check the
@@ -105,7 +103,7 @@ The route matching logic can be summed up as follows:
 
 2. _If_ step #1 matches multiple routes, which means there are multiple
    routes in the same position of the path tree, and all other predicates
-   match the request, too, then the route with the highest 
+   match the request, too, then the route with the highest
    [weight](predicates.md#weight) is matched.
 
     * this is an O(n) lookup, but only on the same leaf

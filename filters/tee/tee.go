@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/filters"
@@ -51,11 +51,11 @@ type Options struct {
 	// Timeout specifies a time limit for requests made by tee filter.
 	Timeout time.Duration
 
-	// Tracer is the opentracing tracer to use in the client
-	Tracer opentracing.Tracer
+	// Tracer is the OpenTelemetry tracer to use in the client
+	Tracer trace.Tracer
 
-	// OpenTracingClientTraceByTag instead of events use span Tags/Attributes
-	OpenTracingClientTraceByTag bool
+	// TracingClientTraceByTag instead of events use span attributes
+	TracingClientTraceByTag bool
 
 	// MaxIdleConns defaults to 100
 	MaxIdleConns int
@@ -329,16 +329,16 @@ func (spec *teeSpec) CreateFilter(config []any) (filters.Filter, error) {
 	teeClients.mu.Lock()
 	if cc, ok := teeClients.store[u.Host]; !ok {
 		client = net.NewClient(net.Options{
-			Timeout:                 spec.options.Timeout,
-			TLSHandshakeTimeout:     spec.options.Timeout,
-			ResponseHeaderTimeout:   spec.options.Timeout,
-			CheckRedirect:           checkRedirect,
-			MaxIdleConns:            spec.options.MaxIdleConns,
-			MaxIdleConnsPerHost:     spec.options.MaxIdleConnsPerHost,
-			IdleConnTimeout:         spec.options.IdleConnTimeout,
-			Tracer:                  spec.options.Tracer,
-			OpentracingComponentTag: "skipper",
-			OpentracingSpanName:     spec.Name(),
+			Timeout:               spec.options.Timeout,
+			TLSHandshakeTimeout:   spec.options.Timeout,
+			ResponseHeaderTimeout: spec.options.Timeout,
+			CheckRedirect:         checkRedirect,
+			MaxIdleConns:          spec.options.MaxIdleConns,
+			MaxIdleConnsPerHost:   spec.options.MaxIdleConnsPerHost,
+			IdleConnTimeout:       spec.options.IdleConnTimeout,
+			Tracer:                spec.options.Tracer,
+			TracingComponentTag:   "skipper",
+			TracingSpanName:       spec.Name(),
 		})
 		teeClients.store[u.Host] = client
 	} else {

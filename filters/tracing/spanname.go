@@ -11,8 +11,8 @@ const (
 	// Deprecated, use filters.TracingSpanNameName instead
 	SpanNameFilterName = filters.TracingSpanNameName
 
-	// OpenTracingProxySpanKey is the key used in the state bag to pass the span name to the proxy.
-	OpenTracingProxySpanKey = "statebag:opentracing:proxy:span"
+	// TracingProxySpanKey is the key used in the state bag to pass the span name to the proxy.
+	TracingProxySpanKey = "statebag:tracing:proxy:span"
 )
 
 type spec struct{}
@@ -45,7 +45,7 @@ func (s *spec) CreateFilter(args []any) (filters.Filter, error) {
 
 func (f *filter) Request(ctx filters.FilterContext) {
 	bag := ctx.StateBag()
-	bag[OpenTracingProxySpanKey] = f.spanName
+	bag[TracingProxySpanKey] = f.spanName
 }
 
 func (f *filter) Response(filters.FilterContext) {}

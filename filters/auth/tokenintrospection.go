@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const (
@@ -37,16 +38,16 @@ const (
 
 type TokenintrospectionOptions struct {
 	Timeout      time.Duration
-	Tracer       opentracing.Tracer
+	Tracer       trace.Tracer
 	MaxIdleConns int
 
 	// OpenIDConfigCache optionally shares discovery documents among filter specs.
 	// Nil disables caching. The owner must close it after its users and routes tear down.
 	OpenIDConfigCache *OpenIDConfigCache
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 }
 
 type (
@@ -181,7 +182,7 @@ func NewSecureOAuthTokenintrospectionAllClaims(timeout time.Duration) filters.Sp
 // NewOAuthTokenintrospectionAnyClaims, NewOAuthTokenintrospectionAllClaims,
 // NewSecureOAuthTokenintrospectionAnyKV, NewSecureOAuthTokenintrospectionAllKV,
 // NewSecureOAuthTokenintrospectionAnyClaims, NewSecureOAuthTokenintrospectionAllClaims,
-// pass opentracing.Tracer and other options in TokenintrospectionOptions.
+// pass trace.Tracer and other options in TokenintrospectionOptions.
 func TokenintrospectionWithOptions(
 	create func(time.Duration) filters.Spec,
 	o TokenintrospectionOptions,
@@ -201,7 +202,7 @@ func newOAuthTokenintrospectionFilter(typ roleCheckType, timeout time.Duration) 
 		typ: typ,
 		options: TokenintrospectionOptions{
 			Timeout: timeout,
-			Tracer:  opentracing.NoopTracer{},
+			Tracer:  noop.NewTracerProvider().Tracer(""),
 		},
 		secure: false,
 	}
@@ -212,7 +213,7 @@ func newSecureOAuthTokenintrospectionFilter(typ roleCheckType, timeout time.Dura
 		typ: typ,
 		options: TokenintrospectionOptions{
 			Timeout: timeout,
-			Tracer:  opentracing.NoopTracer{},
+			Tracer:  noop.NewTracerProvider().Tracer(""),
 		},
 		secure: true,
 	}
@@ -283,7 +284,7 @@ func (s *tokenIntrospectionSpec) CreateFilter(args []any) (filters.Filter, error
 	var ac *authClient
 	var ok bool
 	if ac, ok = issuerAuthClient[getAuthClientKey(issuerURL, clientId)]; !ok {
-		ac, err = newAuthClient(cfg.IntrospectionEndpoint, tokenIntrospectionSpanName, s.options.Timeout, s.options.MaxIdleConns, s.options.Tracer, s.options.OpenTracingClientTraceByTag)
+		ac, err = newAuthClient(cfg.IntrospectionEndpoint, tokenIntrospectionSpanName, s.options.Timeout, s.options.MaxIdleConns, s.options.Tracer, s.options.TracingClientTraceByTag)
 		if err != nil {
 			return nil, filters.ErrInvalidFilterParameters
 		}

@@ -1,8 +1,10 @@
 package tracing
 
 import (
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -51,18 +53,18 @@ func NewBaggageToTagFilter() filters.Spec {
 }
 
 func (f baggageToTagFilter) Request(ctx filters.FilterContext) {
-
-	span := opentracing.SpanFromContext(ctx.Request().Context())
-	if span == nil {
+	reqCtx := ctx.Request().Context()
+	span := trace.SpanFromContext(reqCtx)
+	if !span.SpanContext().IsValid() {
 		return
 	}
-	baggageItem := span.BaggageItem(f.baggageItemName)
+	baggageItem := baggage.FromContext(reqCtx).Member(f.baggageItemName).Value()
 
 	if baggageItem == "" {
 		return
 	}
 
-	span.SetTag(f.tagName, baggageItem)
+	span.SetAttributes(attribute.String(f.tagName, baggageItem))
 }
 
 func (baggageToTagFilter) Response(ctx filters.FilterContext) {}

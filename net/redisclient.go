@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v5"
-	"github.com/opentracing/opentracing-go"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	xxhash "github.com/cespare/xxhash/v2"
 	"github.com/dchest/siphash"
@@ -71,8 +72,8 @@ type RedisOptions struct {
 	// MetricsPrefix is the prefix for redis ring client metrics,
 	// defaults to "swarm.redis." if not set
 	MetricsPrefix string
-	// Tracer provides OpenTracing for Redis queries.
-	Tracer opentracing.Tracer
+	// Tracer provides OpenTelemetry tracing for Redis queries.
+	Tracer trace.Tracer
 	// Log is the logger that is used
 	Log logging.Logger
 
@@ -83,7 +84,7 @@ type RedisOptions struct {
 // RedisRingClient is a redis client that does access redis by
 // computing a ring hash. It logs to the logging.Logger interface,
 // that you can pass. It adds metrics and operations are traced with
-// opentracing. You can set timeouts and the defaults are set to be ok
+// OpenTelemetry. You can set timeouts and the defaults are set to be ok
 // to be in the hot path of low latency production requests.
 type RedisRingClient struct {
 	ring          *redis.Ring
@@ -91,7 +92,7 @@ type RedisRingClient struct {
 	metrics       metrics.Metrics
 	metricsPrefix string
 	options       *RedisOptions
-	tracer        opentracing.Tracer
+	tracer        trace.Tracer
 	quit          chan struct{}
 	once          sync.Once
 	closed        bool
@@ -202,7 +203,7 @@ func NewRedisRingClient(ro *RedisOptions) *RedisRingClient {
 		once:    sync.Once{},
 		quit:    make(chan struct{}),
 		metrics: metrics.Default,
-		tracer:  &opentracing.NoopTracer{},
+		tracer:  noop.NewTracerProvider().Tracer(""),
 	}
 
 	ringOptions := &redis.RingOptions{
@@ -388,8 +389,8 @@ func (r *RedisRingClient) StartMetricsCollection() {
 	}()
 }
 
-func (r *RedisRingClient) StartSpan(operationName string, opts ...opentracing.StartSpanOption) opentracing.Span {
-	return r.tracer.StartSpan(operationName, opts...)
+func (r *RedisRingClient) StartSpan(ctx context.Context, operationName string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	return r.tracer.Start(ctx, operationName, opts...)
 }
 
 func (r *RedisRingClient) Close() error {

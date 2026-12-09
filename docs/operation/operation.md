@@ -1219,24 +1219,6 @@ These metrics are particularly useful for:
 
 The `<client>` part is the name of the data client (e.g., `kubernetes` or `inline`), resolved via `NamedDataClient.Name()`. Data clients that do not implement the `NamedDataClient` interface are reported as `unknown` (e.g., `routes.load_all.unknown`).
 
-## OpenTracing
-
-Skipper has support for different [OpenTracing API](http://opentracing.io/) vendors, including
-[jaeger](https://www.jaegertracing.io/),
-[lightstep](https://lightstep.com/) and
-[instana](https://www.instana.com/supported-technologies/opentracing/).
-
-You can configure tracing implementations with a flag and pass
-information and tags to the tracer:
-
-```
--opentracing=<vendor> component-name=skipper-ingress ... tag=cluster=mycluster ...
-```
-
-The best tested tracer is the [lightstep tracer](https://github.com/zalando/skipper/tree/master/tracing/tracers/lightstep/README.md),
-because we use it in our setup. In case you miss something for your chosen tracer, please
-open an issue or pull request in our [repository](https://github.com/zalando/skipper).
-
 ## OpenTelemetry
 
 Skipper supports [OpenTelemetry](https://opentelemetry.io/) tracing using [standard environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) and the `-open-telemetry` flag.
@@ -1367,8 +1349,8 @@ The response filters span logs show `start` and `end` events for each filter app
 
 ![response filter span with logs](../img/skipper_opentracing_response_filters_span_with_logs.png)
 
-Request and response filters event logging can be disabled by setting the `-opentracing-log-filter-lifecycle-events=false` flag and
-span creation can be disabled altogether by the `-opentracing-disable-filter-spans` flag.
+Request and response filters event logging can be disabled by setting the `-tracing-log-filter-lifecycle-events=false` flag and
+span creation can be disabled altogether by the `-tracing-disable-filter-spans` flag.
 
 ### Auth filters span
 
@@ -1399,7 +1381,7 @@ The labels can for example be used to link to a specific decision in the control
 
 #### Print statement tracing
 
-OPA policies can use `print()` for diagnostic output. By default this output is discarded. When Skipper is started with `--enable-open-policy-agent-print-tracing`, each `print()` call during policy evaluation is emitted as a log event on the active OpenTracing span with the following fields:
+OPA policies can use `print()` for diagnostic output. By default this output is discarded. When Skipper is started with `--enable-open-policy-agent-print-tracing`, each `print()` call during policy evaluation is emitted as a log event on the active OTel span with the following fields:
 
 - `event`: `"print"`
 - `opa.print.location`: source location of the `print()` call (e.g. `main.rego:10`)
@@ -2028,7 +2010,7 @@ When serving a response from a backend, Skipper serves first the HTTP
 response headers. After that Skipper streams the response payload and
 uses one 8kB buffer to stream the data through this 8kB buffer. It
 uses Flush() to make sure the 8kB chunk is written to the client.
-Details can be observed by opentracing in the logs of the [Proxy Span](#proxy-span).
+Details can be observed by OTel [Proxy Span](#proxy-span). Either in event logs or in attributes based on skipper's configuration (`-tracing-client-trace-by-tag` will switch from event logs to attributes).
 
 ### Understand Error Response
 
@@ -2273,7 +2255,7 @@ flowchart TD
 - `cache.storage_error`: Counter, any storage operation (Set or Delete) failed — covers both L2 failures and L1 eviction-path errors; the request is still served correctly
 - `skipper_cache_storage_error_total{backend="l1|l2", op="get|set|delete"}`: Counter, labeled breakdown of storage errors by backend and operation, attributed at the point in `LRUStorage`/`L2Storage` where the backend is actually known. Also increments the flat `cache.storage_error` counter above and the labeled `skipper_cache_result_total{result="storage_error",code_class="n/a"}`, so existing consumers of either see no change — this is purely an additional breakdown. `backend="l2", op="delete"` always reports the real underlying failure, since `L2Storage.Delete` only ever returns `nil` to its caller regardless of whether the Valkey delete succeeded (L1 delete always runs); a generic `Storage.Set`/`Storage.Delete` failure from code that isn't `LRUStorage` or `L2Storage` (e.g. a test double) cannot be attributed and records nothing here.
 
-**OpenTracing span tags (set on every request when a span is active):**
+**OTel span tags (set on every request when a span is active):**
 
 - `cache_status`: `"hit"`, `"miss"`, or `"stale"`
 - `cache_ttl_remaining_ms`: remaining freshness in milliseconds (only set on hits)

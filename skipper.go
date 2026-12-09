@@ -22,13 +22,11 @@ import (
 
 	stdlog "log"
 
-	ot "github.com/opentracing/opentracing-go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	log "github.com/sirupsen/logrus"
 	"github.com/valkey-io/valkey-go"
 	"go.opentelemetry.io/otel"
-	otBridge "go.opentelemetry.io/otel/bridge/opentracing"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/circuit"
@@ -80,7 +78,6 @@ import (
 	"github.com/zalando/skipper/script"
 	"github.com/zalando/skipper/secrets"
 	"github.com/zalando/skipper/secrets/certregistry"
-	"github.com/zalando/skipper/tracing"
 	"github.com/zalando/skipper/validation"
 )
 
@@ -896,46 +893,42 @@ type Options struct {
 	// EnableRouteLIFOMetrics enables metrics for the individual route LIFO queues, if any.
 	EnableRouteLIFOMetrics bool
 
-	// OpenTracing enables opentracing
-	OpenTracing []string
-
-	// OpenTracingInitialSpan can override the default initial, pre-routing, span name.
+	// TracingInitialSpan can override the default initial, pre-routing, span name.
 	// Default: "ingress".
-	OpenTracingInitialSpan string
+	TracingInitialSpan string
 
-	// OpenTracingExcludedProxyTags can disable a tag so that it is not recorded. By default every tag is included.
-	OpenTracingExcludedProxyTags []string
+	// TracingExcludedProxyTags can disable a tag so that it is not recorded. By default every tag is included.
+	TracingExcludedProxyTags []string
 
-	// OpenTracingDisableFilterSpans flag is used to disable creation of spans representing request and response filters.
-	OpenTracingDisableFilterSpans bool
+	// TracingDisableFilterSpans flag is used to disable creation of spans representing request and response filters.
+	TracingDisableFilterSpans bool
 
-	// OpenTracingLogFilterLifecycleEvents flag is used to enable/disable the logs for events marking request and
+	// TracingLogFilterLifecycleEvents flag is used to enable/disable the logs for events marking request and
 	// response filters' start & end times.
-	OpenTracingLogFilterLifecycleEvents bool
+	TracingLogFilterLifecycleEvents bool
 
-	// OpenTracingLogStreamEvents flag is used to enable/disable the logs that marks the
+	// TracingLogStreamEvents flag is used to enable/disable the logs that marks the
 	// times when response headers & payload are streamed to the client
-	OpenTracingLogStreamEvents bool
+	TracingLogStreamEvents bool
 
-	// OpenTracingClientTraceByTag is used to propagate measurements by
-	// OT/OTel Tags/attributes instead of span events. Span events
+	// TracingClientTraceByTag is used to propagate measurements by
+	// OTel attributes instead of span events. Span events
 	// is the default. Some tracing providers have higher costs
 	// for events, others for attributes, so choose based on your
 	// needs and provider.
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 
-	// OpenTracingBackendNameTag enables an additional tracing tag containing a backend name
+	// TracingBackendNameTag enables an additional tracing tag containing a backend name
 	// for a route when it's available (e.g. for RouteGroups)
-	OpenTracingBackendNameTag bool
+	TracingBackendNameTag bool
 
-	// OpenTracingTracer allows pre-created tracer to be passed on to skipper. Providing the
-	// tracer instance overrides options provided under OpenTracing property.
-	OpenTracingTracer ot.Tracer
+	// Tracer allows a pre-created OpenTelemetry tracer to be passed on to skipper.
+	// If nil, Skipper uses [otel.Tracer] from the global TracerProvider.
+	Tracer trace.Tracer
 
 	// OpenTelemetry configures the OpenTelemetry pipeline.
-	// When set Skipper ignores OpenTracing and OpenTracingTracer options and configures OpenTracing bridge.
 	// If not specified, Skipper will use [otel.Tracer] function to get the OpenTelemetry tracer
-	// which could be a noop tracer or a wrapper tracer if library user configured OpenTracing bridge tracer.
+	// which could be a noop tracer or an externally configured global TracerProvider.
 	OpenTelemetry *sotel.Options
 
 	// PluginDir defines the directory to load plugins from, DEPRECATED, use PluginDirs
@@ -1253,7 +1246,7 @@ func (o *Options) KubernetesDataClientOptions() kubernetes.Options {
 		AllowedExternalNames:                           o.KubernetesAllowedExternalNames,
 		EnableExternalNames:                            o.EnableKubernetesExternalNames,
 		ExternalNamePreserveHost:                       o.KubernetesExternalNamePreserveHost,
-		BackendNameTracingTag:                          o.OpenTracingBackendNameTag,
+		BackendNameTracingTag:                          o.TracingBackendNameTag,
 		DefaultFiltersDir:                              o.DefaultFiltersDir,
 		KubernetesInCluster:                            o.KubernetesInCluster,
 		KubernetesURL:                                  o.KubernetesURL,
@@ -1625,27 +1618,6 @@ func (o *Options) TlsConfig(cr *certregistry.CertRegistry) (*tls.Config, error) 
 		config.Certificates = append(config.Certificates, keypair)
 	}
 	return config, nil
-}
-
-func (o *Options) openTracingTracerInstance() (ot.Tracer, error) {
-	if o.OpenTracingTracer != nil {
-		return o.OpenTracingTracer, nil
-	}
-
-	if len(o.OpenTracing) > 0 {
-		return tracing.InitTracer(o.OpenTracing)
-	} else {
-		// always have a tracer available, so filter authors can rely on the
-		// existence of a tracer
-		tracer, err := tracing.LoadTracingPlugin(o.PluginDirs, []string{"noop"})
-		if err != nil {
-			return nil, err
-		} else if tracer == nil {
-			// LoadTracingPlugin unfortunately may return nil tracer
-			return nil, fmt.Errorf("failed to load tracing plugin from %v", o.PluginDirs)
-		}
-		return tracer, nil
-	}
 }
 
 func listen(o *Options, address string, mtr metrics.Metrics) (net.Listener, error) {
@@ -2052,10 +2024,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 
 	o.PluginDirs = append(o.PluginDirs, o.PluginDir)
 
-	var (
-		tracer     ot.Tracer
-		otelTracer trace.Tracer
-	)
+	var tracer trace.Tracer
 
 	if o.OpenTelemetry != nil {
 		if o.OpenTelemetry.PrometheusRegisterer == nil {
@@ -2069,59 +2038,45 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		}
 		defer shutdown(context.Background())
 
-		// Setup OpenTracing bridge tracer
-		bridgeTracer, wrapperTracerProvider := otBridge.NewTracerPair(otel.Tracer(otelTracerName))
-
-		bridgeTracer.SetWarningHandler(func(msg string) { log.Warnf("OpenTracing bridge warning: %s", msg) })
-		otel.SetTracerProvider(wrapperTracerProvider)
-
-		tracer = bridgeTracer
-		// Obtain tracer from wrappedTracerProvider
-		otelTracer = otel.Tracer(otelTracerName)
-
+		tracer = otel.Tracer(otelTracerName)
 		log.Info("OpenTelemetry configured")
+	} else if o.Tracer != nil {
+		tracer = o.Tracer
 	} else {
-		tracer, err = o.openTracingTracerInstance()
-		if err != nil {
-			return err
-		}
-		// Could be a noop tracer or a wrapper if library user configured OpenTracing bridge tracer
-		otelTracer = otel.Tracer(otelTracerName)
+		tracer = otel.Tracer(otelTracerName)
 	}
-
-	_ = otelTracer // unused for now
 
 	// tee filters override with initialized tracer
 	o.CustomFilters = append(o.CustomFilters,
 		// tee()
 		teefilters.WithOptions(teefilters.Options{
-			Tracer:                      tracer,
-			NoFollow:                    false,
-			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+			Tracer:                  tracer,
+			NoFollow:                false,
+			TracingClientTraceByTag: o.TracingClientTraceByTag,
 		}),
 		// teenf()
 		teefilters.WithOptions(teefilters.Options{
-			NoFollow:                    true,
-			Tracer:                      tracer,
-			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+			NoFollow:                true,
+			Tracer:                  tracer,
+			TracingClientTraceByTag: o.TracingClientTraceByTag,
 		}),
 		// teeResponse()
 		teefilters.NewTeeResponse(teefilters.Options{
-			Tracer:                      tracer,
-			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+			Tracer:                  tracer,
+			TracingClientTraceByTag: o.TracingClientTraceByTag,
 		}),
 	)
 
 	if o.OAuthTokeninfoURL != "" {
 		tio := auth.TokeninfoOptions{
-			URL:                         o.OAuthTokeninfoURL,
-			Timeout:                     o.OAuthTokeninfoTimeout,
-			MaxIdleConns:                o.IdleConnectionsPerHost,
-			Tracer:                      tracer,
-			Metrics:                     mtr,
-			CacheSize:                   o.OAuthTokeninfoCacheSize,
-			CacheTTL:                    o.OAuthTokeninfoCacheTTL,
-			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+			URL:                     o.OAuthTokeninfoURL,
+			Timeout:                 o.OAuthTokeninfoTimeout,
+			MaxIdleConns:            o.IdleConnectionsPerHost,
+			Tracer:                  tracer,
+			Metrics:                 mtr,
+			CacheSize:               o.OAuthTokeninfoCacheSize,
+			CacheTTL:                o.OAuthTokeninfoCacheTTL,
+			TracingClientTraceByTag: o.TracingClientTraceByTag,
 		}
 
 		o.CustomFilters = append(o.CustomFilters,
@@ -2158,11 +2113,11 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 				o.OAuthTokenExchangeClientID,
 				o.OAuthTokenExchangeClientSecretFile,
 				auth.TokenExchangeOptions{
-					Timeout:                     o.OAuthTokenExchangeTimeout,
-					MaxIdleConns:                o.IdleConnectionsPerHost,
-					Tracer:                      tracer,
-					OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
-					SecretsReader:               sp,
+					Timeout:                 o.OAuthTokenExchangeTimeout,
+					MaxIdleConns:            o.IdleConnectionsPerHost,
+					Tracer:                  tracer,
+					TracingClientTraceByTag: o.TracingClientTraceByTag,
+					SecretsReader:           sp,
 				},
 			),
 		)
@@ -2172,18 +2127,18 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	defer openIDConfigCache.Close()
 
 	tio := auth.TokenintrospectionOptions{
-		OpenIDConfigCache:           openIDConfigCache,
-		Timeout:                     o.OAuthTokenintrospectionTimeout,
-		MaxIdleConns:                o.IdleConnectionsPerHost,
-		Tracer:                      tracer,
-		OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+		OpenIDConfigCache:       openIDConfigCache,
+		Timeout:                 o.OAuthTokenintrospectionTimeout,
+		MaxIdleConns:            o.IdleConnectionsPerHost,
+		Tracer:                  tracer,
+		TracingClientTraceByTag: o.TracingClientTraceByTag,
 	}
 
 	who := auth.WebhookOptions{
-		Timeout:                     o.WebhookTimeout,
-		MaxIdleConns:                o.IdleConnectionsPerHost,
-		Tracer:                      tracer,
-		OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+		Timeout:                 o.WebhookTimeout,
+		MaxIdleConns:            o.IdleConnectionsPerHost,
+		Tracer:                  tracer,
+		TracingClientTraceByTag: o.TracingClientTraceByTag,
 	}
 
 	apiUsageMonitoringFilter := apiusagemonitoring.NewApiUsageMonitoring(
@@ -2194,8 +2149,8 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	)
 
 	admissionControlFilter := shedder.NewAdmissionControl(shedder.Options{
-		Tracer:                      tracer,
-		OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
+		Tracer:                  tracer,
+		TracingClientTraceByTag: o.TracingClientTraceByTag,
 	})
 	admissionControlSpec, ok := admissionControlFilter.(*shedder.AdmissionControlSpec)
 	if !ok {
@@ -2230,15 +2185,15 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		oidcClientId, _ := os.LookupEnv("OIDC_CLIENT_ID")
 		oidcClientSecret, _ := os.LookupEnv("OIDC_CLIENT_SECRET")
 		opts := auth.OidcOptions{
-			CookieRemoveSubdomains:      &o.OIDCCookieRemoveSubdomains,
-			CookieValidity:              o.OIDCCookieValidity,
-			Timeout:                     o.OIDCDistributedClaimsTimeout,
-			MaxIdleConns:                o.IdleConnectionsPerHost,
-			Tracer:                      tracer,
-			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
-			OidcClientId:                oidcClientId,
-			OidcClientSecret:            oidcClientSecret,
-			SecretsReader:               sp,
+			CookieRemoveSubdomains:  &o.OIDCCookieRemoveSubdomains,
+			CookieValidity:          o.OIDCCookieValidity,
+			Timeout:                 o.OIDCDistributedClaimsTimeout,
+			MaxIdleConns:            o.IdleConnectionsPerHost,
+			Tracer:                  tracer,
+			TracingClientTraceByTag: o.TracingClientTraceByTag,
+			OidcClientId:            oidcClientId,
+			OidcClientSecret:        oidcClientSecret,
+			SecretsReader:           sp,
 		}
 
 		o.CustomFilters = append(o.CustomFilters,
@@ -2460,12 +2415,12 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 				MaxBytes:   o.cacheBudget(),
 				ListenAddr: o.Address,
 				NetOpts: skpnet.Options{
-					IdleConnTimeout:         o.CloseIdleConnsPeriod,
-					MaxIdleConnsPerHost:     o.IdleConnectionsPerHost,
-					Tracer:                  tracer,
-					OpentracingComponentTag: "skipper",
-					OpentracingSpanName:     "cache_revalidation",
-					OpentracingEventsByTag:  o.OpenTracingClientTraceByTag,
+					IdleConnTimeout:     o.CloseIdleConnsPeriod,
+					MaxIdleConnsPerHost: o.IdleConnectionsPerHost,
+					Tracer:              tracer,
+					TracingComponentTag: "skipper",
+					TracingSpanName:     "cache_revalidation",
+					TracingEventsByTag:  o.TracingClientTraceByTag,
 				},
 				L2Client:  l2Client,
 				IsNoL2Err: isL2CacheMiss,
@@ -2491,7 +2446,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 
 			oauthConfig.SecretsProvider = grantSecrets
 			oauthConfig.Tracer = tracer
-			oauthConfig.OpenTracingClientTraceByTag = o.OpenTracingClientTraceByTag
+			oauthConfig.TracingClientTraceByTag = o.TracingClientTraceByTag
 
 			if err := oauthConfig.Init(); err != nil {
 				log.Errorf("Failed to initialize oauth grant filter: %v.", err)
@@ -2804,14 +2759,14 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		log.Infoln("Metrics are disabled")
 	}
 
-	proxyParams.OpenTracing = &proxy.OpenTracingParams{
+	proxyParams.Tracing = &proxy.TracingParams{
 		Tracer:             tracer,
-		InitialSpan:        o.OpenTracingInitialSpan,
-		ExcludeTags:        o.OpenTracingExcludedProxyTags,
-		ClientTraceByTag:   o.OpenTracingClientTraceByTag,
-		DisableFilterSpans: o.OpenTracingDisableFilterSpans,
-		LogFilterEvents:    o.OpenTracingLogFilterLifecycleEvents,
-		LogStreamEvents:    o.OpenTracingLogStreamEvents,
+		InitialSpan:        o.TracingInitialSpan,
+		ExcludeTags:        o.TracingExcludedProxyTags,
+		ClientTraceByTag:   o.TracingClientTraceByTag,
+		DisableFilterSpans: o.TracingDisableFilterSpans,
+		LogFilterEvents:    o.TracingLogFilterLifecycleEvents,
+		LogStreamEvents:    o.TracingLogStreamEvents,
 	}
 
 	// create the proxy

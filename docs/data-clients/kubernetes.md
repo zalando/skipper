@@ -50,6 +50,6 @@ Skipper's main features:
    - Custom routes can be defined with the annotation `zalando.org/skipper-routes`
    - [RouteGroup CRD](../kubernetes/routegroups.md) to support all skipper features without limitation
    - [monitoring](../operation/operation.md#monitoring)
-   - [opentracing](../operation/operation.md#opentracing)
+   - [OpenTelemetry](../operation/operation.md#opentelemetry)
    - access logs with fine granular control of logs by status codes
    - Blue-Green deployments, with another Ingress annotation `zalando.org/backend-weights`

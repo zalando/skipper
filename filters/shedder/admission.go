@@ -9,13 +9,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/routing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func getIntArg(a any) (int, error) {
@@ -94,12 +96,12 @@ const (
 )
 
 type Options struct {
-	Tracer   opentracing.Tracer
+	Tracer   trace.Tracer
 	testRand bool
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 }
 
 type admissionControlPre struct{}
@@ -169,7 +171,7 @@ func (spec *admissionControlPost) Do(routes []*routing.Route) []*routing.Route {
 }
 
 type AdmissionControlSpec struct {
-	tracer   opentracing.Tracer
+	tracer   trace.Tracer
 	testRand bool
 }
 
@@ -181,7 +183,7 @@ type admissionControl struct {
 
 	metrics      metrics.Metrics
 	metricSuffix string
-	tracer       opentracing.Tracer
+	tracer       trace.Tracer
 
 	mode                 mode
 	windowSize           int
@@ -208,7 +210,7 @@ func randWithSeed() func() float64 {
 func NewAdmissionControl(o Options) filters.Spec {
 	tracer := o.Tracer
 	if tracer == nil {
-		tracer = &opentracing.NoopTracer{}
+		tracer = noop.NewTracerProvider().Tracer("")
 	}
 	return &AdmissionControlSpec{
 		tracer:   tracer,
@@ -391,11 +393,13 @@ func sum(a []int64) int64 {
 	return result
 }
 
-func (ac *admissionControl) setCommonTags(span opentracing.Span) {
-	span.SetTag("admissionControl.group", ac.metricSuffix)
-	span.SetTag("admissionControl.mode", ac.mode.String())
-	span.SetTag("admissionControl.duration", ac.d.String())
-	span.SetTag("admissionControl.windowSize", ac.windowSize)
+func (ac *admissionControl) setCommonTags(span trace.Span) {
+	span.SetAttributes(
+		attribute.String("admissionControl.group", ac.metricSuffix),
+		attribute.String("admissionControl.mode", ac.mode.String()),
+		attribute.String("admissionControl.duration", ac.d.String()),
+		attribute.Int("admissionControl.windowSize", ac.windowSize),
+	)
 }
 
 // calculates P_{reject} see https://opensource.zalando.com/skipper/reference/filters/#admissioncontrol
@@ -442,14 +446,15 @@ func (ac *admissionControl) shouldReject() bool {
 
 func (ac *admissionControl) Request(ctx filters.FilterContext) {
 	span := ac.startSpan(ctx.Request().Context())
-	defer span.Finish()
+	defer span.End()
 
 	ac.setCommonTags(span)
 	ac.metrics.IncCounter(counterPrefix + "total." + ac.metricSuffix)
 
 	if ac.shouldReject() {
 		ac.metrics.IncCounter(counterPrefix + "reject." + ac.metricSuffix)
-		ext.Error.Set(span, true)
+		span.SetStatus(codes.Error, "admission control rejected")
+		span.SetAttributes(attribute.Bool("error", true))
 
 		ctx.StateBag()[admissionControlKey] = admissionControlValue
 
@@ -484,14 +489,19 @@ func (ac *admissionControl) Response(ctx filters.FilterContext) {
 	ac.counter.Add(1)
 }
 
-func (ac *admissionControl) startSpan(ctx context.Context) (span opentracing.Span) {
-	parent := opentracing.SpanFromContext(ctx)
-	if parent != nil {
-		span = ac.tracer.StartSpan(admissionControlSpanName, opentracing.ChildOf(parent.Context()))
-		ext.Component.Set(span, "skipper")
-		span.SetTag("mode", ac.mode.String())
+func (ac *admissionControl) startSpan(ctx context.Context) trace.Span {
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		_, span := ac.tracer.Start(
+			ctx,
+			admissionControlSpanName,
+			trace.WithAttributes(
+				attribute.String("component", "skipper"),
+				attribute.String("mode", ac.mode.String()),
+			),
+		)
+		return span
 	}
-	return
+	return trace.SpanFromContext(ctx)
 }
 
 // HandleErrorResponse is to opt-in for filters to get called
