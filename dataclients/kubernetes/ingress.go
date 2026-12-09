@@ -89,7 +89,23 @@ func (ic *ingressContext) addHostRoute(host string, route *eskip.Route) {
 }
 
 func (ic *ingressContext) applyBackend(route *eskip.Route) {
-	return
+	if ic.forwardBackendURL == "" || ic.annotationBackend == "" || route == nil {
+		return
+	}
+	if route.Shunt || route.BackendType == eskip.ShuntBackend {
+		return
+	}
+	if be, err := eskip.BackendTypeFromString(ic.annotationBackend); err != nil {
+		return
+	} else {
+		switch be {
+		case eskip.ForwardBackend:
+			route.BackendType = eskip.ForwardBackend
+			route.Backend = ""
+			route.LBEndpoints = nil
+			route.LBAlgorithm = ""
+		}
+	}
 }
 
 func newIngress(o Options) *ingress {
@@ -413,14 +429,18 @@ func (ing *ingress) applyBackend(i *definitions.IngressV1Item, r *eskip.Route) {
 	if ing.forwardBackendURL == "" || r == nil {
 		return
 	}
+	if r.Shunt || r.BackendType == eskip.ShuntBackend {
+		return
+	}
 	if be, err := annotationBackend(i.Metadata); err != nil {
 		return
 	} else {
 		switch be {
 		case eskip.ForwardBackend:
-			r.BackendType = eskip.NetworkBackend
-			r.Backend = ing.forwardBackendURL
-			r.Filters = []*eskip.Filter{}
+			r.BackendType = eskip.ForwardBackend
+			r.Backend = ""
+			r.LBEndpoints = nil
+			r.LBAlgorithm = ""
 		}
 	}
 }

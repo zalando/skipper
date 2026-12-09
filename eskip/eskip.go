@@ -3,6 +3,7 @@ package eskip
 //go:generate goyacc -l -v "" -o parser.go -p eskip parser.y
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -227,18 +228,28 @@ func ForwardPreProcessor(s string) *fwdBackend {
 	}
 }
 
+func forwardLoopFlag(routeID, target string) string {
+	sum := sha256.Sum256([]byte(target))
+	return fmt.Sprintf("%s:%x", routeID, sum[:8])
+}
+
 func (fb *fwdBackend) Do(routes []*Route) []*Route {
+	if fb.target == "" {
+		return routes
+	}
+
+	var loopRoutes []*Route
 	for i := range routes {
 		switch routes[i].BackendType {
 		case ForwardBackend:
+			flag := forwardLoopFlag(routes[i].Id, fb.target)
+
 			routes[i].Backend = fb.target
 			routes[i].BackendType = NetworkBackend
-			routes[i].Filters = nil // important to not run duplicate set of filters
-
 			routes[i].Filters = []*Filter{
 				{
-					Name: "setRequestHeader",
-					Args: []interface{}{"x-skipper-request-flags", routes[i].Id},
+					Name: "appendRequestHeader",
+					Args: []interface{}{"x-skipper-request-flags", flag},
 				},
 			}
 
@@ -247,8 +258,8 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 			loopRoute.BackendType = ShuntBackend
 			loopRoute.Backend = ""
 			loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
-				Name: "Header",
-				Args: []interface{}{"x-skipper-request-flags", routes[i].Id},
+				Name: "HeaderRegexp",
+				Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
 			})
 			loopRoute.Filters = []*Filter{
 				{
@@ -264,11 +275,11 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 					Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", routes[i].Id)},
 				},
 			}
-
+			loopRoutes = append(loopRoutes, loopRoute)
 		}
 	}
 
-	return routes
+	return append(routes, loopRoutes...)
 }
 
 var errMixedProtocols = errors.New("loadbalancer endpoints cannot have mixed protocols")
