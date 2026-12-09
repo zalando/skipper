@@ -583,7 +583,7 @@ func NewConfig() *Config {
 	flag.Var(cfg.ForwardedHeadersExcludeCIDRList, "forwarded-headers-exclude-cidrs", "disables addition of forwarded headers for the remote host IPs from the comma separated list of CIDRs")
 
 	flag.BoolVar(&cfg.NormalizeHost, "normalize-host", false, "converts request host to lowercase and removes port and trailing dot if any")
-	flag.BoolVar(&cfg.NormalizePath, "normalize-path", false, "converts request path to normalized path which does not contain dots nor semicolons nor double slashes")
+	flag.BoolVar(&cfg.NormalizePath, "normalize-path", true, "converts request path to normalized path which does not contain dots nor semicolons nor double slashes")
 	flag.BoolVar(&cfg.NormalizePathLog, "normalize-path-log", false, "Logs if skipper normalized the path")
 	flag.BoolVar(&cfg.ValidateQuery, "validate-query", true, "Validates the HTTP Query of a request and if invalid responds with status code 400")
 	flag.BoolVar(&cfg.ValidateQueryLog, "validate-query-log", true, "Enable logging for validate query logs")
@@ -983,6 +983,7 @@ func (c *Config) ParseArgs(progname string, args []string) error {
 		}
 	}
 	if c.NormalizePath {
+		println("HERE")
 		c.PathPatch = net.PathPatch{
 			Enabled: true,
 		}
