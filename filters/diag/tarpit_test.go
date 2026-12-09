@@ -66,6 +66,7 @@ func TestTarpit(t *testing.T) {
 			want:          nil,
 		}} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 
 			}))
