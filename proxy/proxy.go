@@ -1421,6 +1421,16 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 	}
 	parentSpan.SetTag(SkipperRouteIDTag, route.Id)
 
+	if route.BackendType == eskip.NetworkBackend && len(route.Route.Filters) == 1 && route.Route.Filters[0].Name == filters.SetRequestHeaderName && route.Route.Filters[0].Args[0] == "x-skipper-request-flags" {
+		// forward-backend loop detected
+		perr := &proxyError{
+			err:  fmt.Errorf("routing loop detected"),
+			code: 465,
+		}
+		p.makeErrorResponse(ctx, perr)
+		return perr
+	}
+
 	ctx.applyRoute(route, params, p.flags.PreserveHost())
 
 	requestStopWatch.Stop()

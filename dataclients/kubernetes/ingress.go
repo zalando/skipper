@@ -14,6 +14,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/dataclients/kubernetes/definitions"
 	"github.com/zalando/skipper/eskip"
+	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/secrets/certregistry"
 )
 
@@ -99,7 +100,12 @@ func (ic *ingressContext) applyBackend(route *eskip.Route) {
 		case eskip.ForwardBackend:
 			route.BackendType = eskip.NetworkBackend
 			route.Backend = ic.forwardBackendURL
-			route.Filters = []*eskip.Filter{}
+			route.Filters = []*eskip.Filter{
+				{
+					Name: filters.SetRequestHeaderName,
+					Args: []any{"x-skipper-request-flags", route.Id},
+				},
+			}
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/zalando/skipper/dataclients/kubernetes/definitions"
 	"github.com/zalando/skipper/eskip"
+	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/loadbalancer"
 	"github.com/zalando/skipper/secrets/certregistry"
 )
@@ -294,7 +295,12 @@ func applyBackend(ctx *routeGroupContext, backend *definitions.SkipperBackend, r
 	case eskip.ForwardBackend:
 		r.Backend = ctx.forwardBackendURL
 		r.BackendType = eskip.NetworkBackend
-		r.Filters = []*eskip.Filter{}
+		r.Filters = []*eskip.Filter{
+			{
+				Name: filters.SetRequestHeaderName,
+				Args: []any{"x-skipper-request-flags", r.Id},
+			},
+		}
 	}
 
 	if ctx.backendNameTracingTag {
