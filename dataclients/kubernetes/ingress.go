@@ -89,12 +89,7 @@ func (ic *ingressContext) addHostRoute(host string, route *eskip.Route) {
 }
 
 func (ic *ingressContext) applyBackend(route *eskip.Route) {
-	if ic.forwardBackendURL == "" || ic.annotationBackend == "" || route == nil {
-		return
-	}
-	if be, err := eskip.BackendTypeFromString(ic.annotationBackend); err != nil {
-		return
-	}
+	return
 }
 
 func newIngress(o Options) *ingress {
