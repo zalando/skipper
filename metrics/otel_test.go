@@ -3,12 +3,14 @@ package metrics
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // Compile-time check that OTel implements Metrics.
@@ -339,8 +341,120 @@ func TestOTelPrefix(t *testing.T) {
 func TestOTelHistogramViewsEmptyBuckets(t *testing.T) {
 	// otelHistogramViews with empty durationBuckets skips the duration view loop
 	// but still appends the two size views.
-	views := otelHistogramViews("skipper", nil, DefaultResponseSizeBuckets, DefaultRequestSizeBuckets)
+	views := otelHistogramViews("skipper", nil, DefaultResponseSizeBuckets, DefaultRequestSizeBuckets, nil)
 	if len(views) != 2 {
 		t.Fatalf("expected 2 views (size only), got %d", len(views))
+	}
+}
+
+func TestOTelExponentialHistograms(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		opts       Options
+		wantScale  int32
+		wantBounds []float64
+	}{
+		{
+			name: "defaults keep sdk default explicit buckets",
+			opts: Options{
+				EnableOTelExponentialHistograms: true,
+			},
+			wantScale:  DefaultOTelExponentialHistogramMaxScale,
+			wantBounds: []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000},
+		},
+		{
+			name: "custom options keep custom explicit buckets",
+			opts: Options{
+				HistogramBuckets:                []float64{0.001, 0.01, 0.1, 1},
+				EnableOTelExponentialHistograms: true,
+				OTelExponentialHistogramOptions: OTelExponentialHistogramOptions{MaxSize: 320, MaxScale: 5},
+			},
+			wantScale:  5,
+			wantBounds: []float64{0.001, 0.01, 0.1, 1},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.opts.DisableCompatibilityDefaults = true
+			reader := sdkmetric.NewManualReader()
+			o, err := newOTelWithReader(tt.opts, reader)
+			if err != nil {
+				t.Fatalf("newOTelWithReader: %v", err)
+			}
+			t.Cleanup(o.Close)
+
+			o.MeasureRouteLookup(time.Now().Add(-time.Millisecond))
+			o.MeasureResponseSize("host", 1024)
+
+			var rm metricdata.ResourceMetrics
+			if err := reader.Collect(t.Context(), &rm); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+
+			got := map[string]metricdata.Aggregation{}
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					got[m.Name] = m.Data
+				}
+			}
+
+			lookup, ok := got["skipper_route_lookup_duration_seconds"+OTelExponentialHistogramSuffix].(metricdata.ExponentialHistogram[float64])
+			if !ok {
+				t.Fatalf("route lookup: expected exponential histogram, got %T", got["skipper_route_lookup_duration_seconds"+OTelExponentialHistogramSuffix])
+			}
+			if s := lookup.DataPoints[0].Scale; s != tt.wantScale {
+				t.Errorf("route lookup: expected scale %d, got %d", tt.wantScale, s)
+			}
+
+			explicit, ok := got["skipper_route_lookup_duration_seconds"].(metricdata.Histogram[float64])
+			if !ok {
+				t.Fatalf("route lookup: expected explicit histogram, got %T", got["skipper_route_lookup_duration_seconds"])
+			}
+			if b := explicit.DataPoints[0].Bounds; !slices.Equal(b, tt.wantBounds) {
+				t.Errorf("route lookup: expected bounds %v, got %v", tt.wantBounds, b)
+			}
+
+			if _, ok := got["skipper_response_size_bytes"].(metricdata.Histogram[float64]); !ok {
+				t.Errorf("response size: expected explicit histogram, got %T", got["skipper_response_size_bytes"])
+			}
+			if _, ok := got["skipper_response_size_bytes"+OTelExponentialHistogramSuffix]; ok {
+				t.Errorf("response size: unexpected exponential histogram")
+			}
+		})
+	}
+}
+
+func TestParseOTelExponentialHistogramOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		values  map[string]string
+		want    OTelExponentialHistogramOptions
+		wantErr bool
+	}{
+		{
+			name:   "defaults",
+			values: nil,
+			want:   OTelExponentialHistogramOptions{MaxSize: 160, MaxScale: 3},
+		},
+		{
+			name:   "all keys",
+			values: map[string]string{"max-size": "320", "max-scale": "-2", "no-min-max": "true"},
+			want:   OTelExponentialHistogramOptions{MaxSize: 320, MaxScale: -2, NoMinMax: true},
+		},
+		{name: "max-size too small", values: map[string]string{"max-size": "1"}, wantErr: true},
+		{name: "max-size not a number", values: map[string]string{"max-size": "big"}, wantErr: true},
+		{name: "max-scale too large", values: map[string]string{"max-scale": "21"}, wantErr: true},
+		{name: "max-scale too small", values: map[string]string{"max-scale": "-11"}, wantErr: true},
+		{name: "no-min-max not a bool", values: map[string]string{"no-min-max": "maybe"}, wantErr: true},
+		{name: "unknown key", values: map[string]string{"scale": "3"}, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseOTelExponentialHistogramOptions(tt.values)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error %v, got %v", tt.wantErr, err)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("expected %+v, got %+v", tt.want, got)
+			}
+		})
 	}
 }

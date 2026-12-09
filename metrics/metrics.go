@@ -222,6 +222,15 @@ type Options struct {
 	// PrometheusNativeHistogramBucketFactor controls the resolution of native
 	// histograms. Must be > 1. Defaults to 1.1 when native histograms are enabled.
 	PrometheusNativeHistogramBucketFactor float64
+
+	// EnableOTelExponentialHistograms exports all duration histograms of the
+	// OTel backend additionally as base-2 exponential histograms, named with
+	// OTelExponentialHistogramSuffix.
+	EnableOTelExponentialHistograms bool
+
+	// OTelExponentialHistogramOptions tunes the exponential histograms of the
+	// OTel backend. The zero value selects the defaults.
+	OTelExponentialHistogramOptions OTelExponentialHistogramOptions
 }
 
 var (

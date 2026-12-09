@@ -907,6 +907,14 @@ type Options struct {
 	// native histograms, defaults to 1.1 if not set
 	PrometheusNativeHistogramBucketFactor float64
 
+	// EnableOTelExponentialHistograms exports all duration histograms of the
+	// OTel metrics backend additionally as base-2 exponential histograms
+	EnableOTelExponentialHistograms bool
+
+	// OTelExponentialHistogramOptions tunes the OTel exponential histograms,
+	// the zero value selects the defaults
+	OTelExponentialHistogramOptions metrics.OTelExponentialHistogramOptions
+
 	// LoadBalancerHealthCheckInterval is *deprecated* and not in use anymore
 	LoadBalancerHealthCheckInterval time.Duration
 
@@ -1828,6 +1836,8 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		DisableCompression:                    o.DisableMetricsCompression,
 		EnablePrometheusNativeHistograms:      o.EnablePrometheusNativeHistograms,
 		PrometheusNativeHistogramBucketFactor: o.PrometheusNativeHistogramBucketFactor,
+		EnableOTelExponentialHistograms:       o.EnableOTelExponentialHistograms,
+		OTelExponentialHistogramOptions:       o.OTelExponentialHistogramOptions,
 	}
 
 	mtr := o.MetricsBackend

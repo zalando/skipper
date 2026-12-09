@@ -196,6 +196,10 @@ func defaultConfig(with func(*Config)) *Config {
 		MtlsAuthnAppendCA:                       false,
 		MtlsAuthnCaFile:                         "",
 		MtlsAuthnCA:                             x509.NewCertPool(),
+		OTelExponentialHistogramOptions: metrics.OTelExponentialHistogramOptions{
+			MaxSize:  metrics.DefaultOTelExponentialHistogramMaxSize,
+			MaxScale: metrics.DefaultOTelExponentialHistogramMaxScale,
+		},
 	}
 	with(cfg)
 	return cfg
@@ -448,6 +452,24 @@ func Test_NewConfigWithArgs(t *testing.T) {
 				c.SwarmValkeyPassword = "set_from_file2"
 				c.RefusePayload = multiFlag{"foo", "bar", "baz"}
 			}),
+		},
+		{
+			name: "test otel exponential histogram flags",
+			args: []string{"skipper", "-enable-otel-exponential-histograms", "-otel-exponential-histogram-options=max-scale=5,no-min-max=true"},
+			want: defaultConfig(func(c *Config) {
+				c.EnableOTelExponentialHistograms = true
+				c.OTelExponentialHistogramOptionsMap = mapFlags{values: map[string]string{"max-scale": "5", "no-min-max": "true"}}
+				c.OTelExponentialHistogramOptions = metrics.OTelExponentialHistogramOptions{
+					MaxSize:  metrics.DefaultOTelExponentialHistogramMaxSize,
+					MaxScale: 5,
+					NoMinMax: true,
+				}
+			}),
+		},
+		{
+			name:    "test invalid otel exponential histogram options",
+			args:    []string{"skipper", "-otel-exponential-histogram-options=max-scale=21"},
+			wantErr: true,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,7 +90,12 @@ func newOTelWithReaderAndMeter(opts Options, reader sdkmetric.Reader, meterOverr
 		requestSizeBuckets = opts.RequestSizeBuckets
 	}
 
-	views := otelHistogramViews(namespace, histogramBuckets, responseSizeBuckets, requestSizeBuckets)
+	var exponential *OTelExponentialHistogramOptions
+	if opts.EnableOTelExponentialHistograms {
+		exponential = &opts.OTelExponentialHistogramOptions
+	}
+
+	views := otelHistogramViews(namespace, histogramBuckets, responseSizeBuckets, requestSizeBuckets, exponential)
 
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithReader(reader),
@@ -333,8 +339,94 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 	return o, nil
 }
 
-// otelHistogramViews returns sdkmetric views that configure explicit bucket boundaries per instrument.
-func otelHistogramViews(namespace string, durationBuckets, responseSizeBuckets, requestSizeBuckets []float64) []sdkmetric.View {
+const (
+	// DefaultOTelExponentialHistogramMaxSize is the default maximum number of
+	// buckets of an OTel exponential histogram.
+	DefaultOTelExponentialHistogramMaxSize = 160
+
+	// DefaultOTelExponentialHistogramMaxScale is the default maximum scale of an
+	// OTel exponential histogram. Scale 3 matches Prometheus native histograms
+	// with a bucket factor of 1.1.
+	DefaultOTelExponentialHistogramMaxScale = 3
+
+	// OTelExponentialHistogramSuffix is appended to the name of a duration
+	// histogram to name its additional exponential histogram stream.
+	OTelExponentialHistogramSuffix = "_exponential"
+
+	otelExponentialHistogramMinScale = -10
+	otelExponentialHistogramMaxScale = 20
+)
+
+// OTelExponentialHistogramOptions configures the base-2 exponential histograms
+// of the OTel backend.
+type OTelExponentialHistogramOptions struct {
+	// MaxSize is the maximum number of buckets per histogram.
+	// Defaults to DefaultOTelExponentialHistogramMaxSize when 0.
+	MaxSize int32
+
+	// MaxScale is the maximum resolution scale, from -10 to 20.
+	// Only used when MaxSize is set, otherwise
+	// DefaultOTelExponentialHistogramMaxScale applies.
+	MaxScale int32
+
+	// NoMinMax disables recording of min and max values.
+	NoMinMax bool
+}
+
+// ParseOTelExponentialHistogramOptions parses the key-value pairs max-size,
+// max-scale and no-min-max. Missing keys get their default value.
+func ParseOTelExponentialHistogramOptions(values map[string]string) (OTelExponentialHistogramOptions, error) {
+	o := OTelExponentialHistogramOptions{
+		MaxSize:  DefaultOTelExponentialHistogramMaxSize,
+		MaxScale: DefaultOTelExponentialHistogramMaxScale,
+	}
+
+	for k, v := range values {
+		switch k {
+		case "max-size":
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || n < 2 {
+				return o, fmt.Errorf("invalid OTel exponential histogram max-size %q, must be an integer of at least 2", v)
+			}
+			o.MaxSize = int32(n)
+		case "max-scale":
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || n < otelExponentialHistogramMinScale || n > otelExponentialHistogramMaxScale {
+				return o, fmt.Errorf("invalid OTel exponential histogram max-scale %q, must be an integer from %d to %d", v, otelExponentialHistogramMinScale, otelExponentialHistogramMaxScale)
+			}
+			o.MaxScale = int32(n)
+		case "no-min-max":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return o, fmt.Errorf("invalid OTel exponential histogram no-min-max %q, must be a boolean", v)
+			}
+			o.NoMinMax = b
+		default:
+			return o, fmt.Errorf("unknown OTel exponential histogram option %q", k)
+		}
+	}
+
+	return o, nil
+}
+
+func (o OTelExponentialHistogramOptions) aggregation() sdkmetric.Aggregation {
+	if o.MaxSize == 0 {
+		o.MaxSize = DefaultOTelExponentialHistogramMaxSize
+		o.MaxScale = DefaultOTelExponentialHistogramMaxScale
+	}
+	return sdkmetric.AggregationBase2ExponentialHistogram{
+		MaxSize:  o.MaxSize,
+		MaxScale: o.MaxScale,
+		NoMinMax: o.NoMinMax,
+	}
+}
+
+// otelHistogramViews returns sdkmetric views that configure the aggregation per instrument.
+// Duration instruments keep their explicit bucket histogram stream, with
+// durationBuckets as boundaries if not empty. When exponential is not nil, they
+// get an additional exponential histogram stream named with
+// OTelExponentialHistogramSuffix.
+func otelHistogramViews(namespace string, durationBuckets, responseSizeBuckets, requestSizeBuckets []float64, exponential *OTelExponentialHistogramOptions) []sdkmetric.View {
 	durationNames := []string{
 		namespace + "_route_lookup_duration_seconds",
 		namespace + "_response_duration_seconds",
@@ -356,16 +448,27 @@ func otelHistogramViews(namespace string, durationBuckets, responseSizeBuckets, 
 		namespace + "_custom_duration_seconds",
 	}
 
-	views := make([]sdkmetric.View, 0, len(durationNames)+2)
+	views := make([]sdkmetric.View, 0, 2*len(durationNames)+2)
 
+	// The explicit stream needs a view even without custom buckets, because
+	// a matching exponential view would otherwise replace the default stream.
+	var explicit sdkmetric.Stream
 	if len(durationBuckets) > 0 {
-		for _, name := range durationNames {
+		explicit.Aggregation = sdkmetric.AggregationExplicitBucketHistogram{
+			Boundaries: durationBuckets,
+		}
+	}
+
+	for _, name := range durationNames {
+		if explicit.Aggregation != nil || exponential != nil {
+			views = append(views, sdkmetric.NewView(sdkmetric.Instrument{Name: name}, explicit))
+		}
+		if exponential != nil {
 			views = append(views, sdkmetric.NewView(
 				sdkmetric.Instrument{Name: name},
 				sdkmetric.Stream{
-					Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
-						Boundaries: durationBuckets,
-					},
+					Name:        name + OTelExponentialHistogramSuffix,
+					Aggregation: exponential.aggregation(),
 				},
 			))
 		}

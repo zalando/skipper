@@ -358,6 +358,32 @@ Alternatively you can target the metrics endpoint directly:
 | `OTEL_RESOURCE_ATTRIBUTES` | — | Comma-separated `key=value` resource attributes attached to every exported metric, e.g. `service.name=skipper,deployment.environment=production`. |
 | `OTEL_SERVICE_NAME` | — | Shorthand for setting the `service.name` resource attribute. Takes precedence over the same key in `OTEL_RESOURCE_ATTRIBUTES`. |
 
+#### Exponential histograms
+
+By default the OTel backend exports explicit bucket histograms, using the
+boundaries of `-histogram-metric-buckets`. To export all duration
+histograms additionally as OTLP base-2 exponential histograms, enable:
+
+    -enable-otel-exponential-histograms
+
+The explicit bucket histograms are kept unchanged, so this is backwards
+compatible with existing consumers. Each duration histogram gets a second
+metric with the suffix `_exponential`, for example
+`skipper_serve_host_duration_seconds_exponential`. Size histograms are
+exported with explicit buckets only. The aggregation can be tuned
+with comma separated key=value pairs:
+
+    -otel-exponential-histogram-options=max-size=160,max-scale=3,no-min-max=false
+
+| Key | Default | Description |
+|---|---|---|
+| `max-size` | `160` | Maximum number of buckets per histogram, at least 2. |
+| `max-scale` | `3` | Maximum resolution scale, from -10 to 20. Scale 3 matches Prometheus native histograms with bucket factor 1.1. The scale is lowered automatically when the observed values do not fit into `max-size` buckets. |
+| `no-min-max` | `false` | Do not record min and max values. |
+
+Histograms with different scales can be merged by downscaling, so
+differently configured instances stay compatible.
+
 #### Metric names and attributes
 
 The OTel backend uses the same metric names and attribute (label) keys as the Prometheus backend,
