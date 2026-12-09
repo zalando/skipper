@@ -1,4 +1,4 @@
-package proxy
+package proxy_test
 
 import (
 	stdlibcontext "context"
@@ -17,6 +17,7 @@ import (
 	"github.com/zalando/skipper/loadbalancer"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/predicates/query"
+	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
 	"github.com/zalando/skipper/scheduler"
@@ -90,15 +91,15 @@ func BenchmarkProxyKubernetesHosts(b *testing.B) {
 				tracer := otbridge.NewBridgeTracer()
 				tracer.SetOpenTelemetryTracer(tp.Tracer("skipper"))
 				tracer.SetTextMapPropagator(propagation.TraceContext{})
-				params := Params{
+				params := proxy.Params{
 					Routing: rt, Metrics: m, EndpointRegistry: er,
-					OpenTracing:              &OpenTracingParams{Tracer: tracer},
-					EnablePassiveHealthCheck: true, PassiveHealthCheck: &PassiveHealthCheck{MaxUnhealthyEndpointsRatio: .5},
+					OpenTracing:              &proxy.OpenTracingParams{Tracer: tracer},
+					EnablePassiveHealthCheck: true, PassiveHealthCheck: &proxy.PassiveHealthCheck{MaxUnhealthyEndpointsRatio: .5},
 				}
 				if backend == "canned" {
 					params.CustomHttpRoundTripperWrap = func(http.RoundTripper) http.RoundTripper { return hostBenchmarkBackend{} }
 				}
-				p := WithParams(params)
+				p := proxy.WithParams(params)
 				b.Cleanup(func() { p.Close() })
 				for _, req := range requests {
 					route, _ := rt.Route(req)
