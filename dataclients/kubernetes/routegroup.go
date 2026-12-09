@@ -9,6 +9,7 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/loadbalancer"
+	"github.com/zalando/skipper/predicates"
 	"github.com/zalando/skipper/secrets/certregistry"
 )
 
@@ -301,6 +302,29 @@ func applyBackend(ctx *routeGroupContext, backend *definitions.SkipperBackend, r
 				Args: []any{"x-skipper-request-flags", r.Id},
 			},
 		}
+		loopRoute := r.Copy()
+		loopRoute.Id += "_loop"
+		loopRoute.BackendType = eskip.ShuntBackend
+		loopRoute.Backend = ""
+		loopRoute.Predicates = append(loopRoute.Predicates, &eskip.Predicate{
+			Name: predicates.HeaderName,
+			Args: []any{"x-skipper-request-flags", r.Id},
+		})
+		loopRoute.Filters = []*eskip.Filter{
+			{
+				Name: filters.SetResponseHeaderName,
+				Args: []any{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+			{
+				Name: filters.StatusName,
+				Args: []any{465},
+			},
+			{
+				Name: filters.InlineContentName,
+				Args: []any{fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+		}
+
 	}
 
 	if ctx.backendNameTracingTag {

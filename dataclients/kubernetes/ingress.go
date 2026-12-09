@@ -15,6 +15,7 @@ import (
 	"github.com/zalando/skipper/dataclients/kubernetes/definitions"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
+	"github.com/zalando/skipper/predicates"
 	"github.com/zalando/skipper/secrets/certregistry"
 )
 
@@ -106,6 +107,30 @@ func (ic *ingressContext) applyBackend(route *eskip.Route) {
 					Args: []any{"x-skipper-request-flags", route.Id},
 				},
 			}
+
+			loopRoute := route.Copy()
+			loopRoute.Id += "_loop"
+			loopRoute.BackendType = eskip.ShuntBackend
+			loopRoute.Backend = ""
+			loopRoute.Predicates = append(loopRoute.Predicates, &eskip.Predicate{
+				Name: predicates.HeaderName,
+				Args: []any{"x-skipper-request-flags", route.Id},
+			})
+			loopRoute.Filters = []*eskip.Filter{
+				{
+					Name: filters.SetResponseHeaderName,
+					Args: []any{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", route.Id)},
+				},
+				{
+					Name: filters.StatusName,
+					Args: []any{465},
+				},
+				{
+					Name: filters.InlineContentName,
+					Args: []any{fmt.Sprintf("routing-loop-detected in route %q", route.Id)},
+				},
+			}
+
 		}
 	}
 }
