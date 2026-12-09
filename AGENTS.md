@@ -43,6 +43,7 @@ Backend is the thing to which skipper should proxy, for example:
 
 - Use domain-specific nouns and verbs in all communication. The vocabulary is maintained in `CONTEXT.md` and must be updated continuously as new domain concepts are identified.
 - Be concise. Challenge ideas with rationale and citations when appropriate.
+- Follow [AI usage](./CONTRIBUTING.md#ai-usage): keep issue descriptions, PR summaries, and review comments concise. State the problem briefly; do not post full TDDs or walls of text.
 
 ## Updating CONTEXT.md
 
