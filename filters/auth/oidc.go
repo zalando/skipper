@@ -102,11 +102,12 @@ type OidcOptions struct {
 	SecretsReader          secrets.SecretsReader
 
 	// DiscoveryTimeout is the deadline of one OIDC discovery request,
-	// defaults to 10s.
+	// defaults to 3s.
 	DiscoveryTimeout time.Duration
 
-	// DiscoveryRetries is the number of discovery attempts, defaults to 3.
-	DiscoveryRetries int
+	// DiscoveryAttempts is the total number of discovery tries, including the
+	// first one, defaults to 3.
+	DiscoveryAttempts int
 
 	// DiscoveryRetryBackoff is the base wait between attempts, multiplied
 	// by the attempt number, defaults to 500ms.
@@ -118,20 +119,20 @@ type OidcOptions struct {
 }
 
 const (
-	defaultOidcDiscoveryTimeout = 10 * time.Second
-	defaultOidcDiscoveryRetries = 3
-	defaultOidcDiscoveryBackoff = 500 * time.Millisecond
+	defaultOidcDiscoveryTimeout  = 3 * time.Second
+	defaultOidcDiscoveryAttempts = 3
+	defaultOidcDiscoveryBackoff  = 500 * time.Millisecond
 )
 
 // discoverOidcProvider loads the OIDC configuration of the issuer. Every
 // attempt has a deadline, failed attempts are retried with a linear backoff.
 func discoverOidcProvider(ctx context.Context, issuer string, o OidcOptions) (*oidc.Provider, error) {
-	timeout, attempts, backoff := o.DiscoveryTimeout, o.DiscoveryRetries, o.DiscoveryRetryBackoff
+	timeout, attempts, backoff := o.DiscoveryTimeout, o.DiscoveryAttempts, o.DiscoveryRetryBackoff
 	if timeout <= 0 {
 		timeout = defaultOidcDiscoveryTimeout
 	}
 	if attempts <= 0 {
-		attempts = defaultOidcDiscoveryRetries
+		attempts = defaultOidcDiscoveryAttempts
 	}
 	if backoff <= 0 {
 		backoff = defaultOidcDiscoveryBackoff

@@ -269,7 +269,7 @@ type Config struct {
 	OidcDistributedClaimsTimeout       time.Duration `yaml:"oidc-distributed-claims-timeout"`
 	OIDCCookieRemoveSubdomains         int           `yaml:"oidc-cookie-remove-subdomains"`
 	OidcDiscoveryTimeout               time.Duration `yaml:"oidc-discovery-timeout"`
-	OidcDiscoveryRetries               int           `yaml:"oidc-discovery-retries"`
+	OidcDiscoveryAttempts              int           `yaml:"oidc-discovery-attempts"`
 	OidcDiscoveryRetryBackoff          time.Duration `yaml:"oidc-discovery-retry-backoff"`
 	CredentialPaths                    *listFlag     `yaml:"credentials-paths"`
 	CredentialsUpdateInterval          time.Duration `yaml:"credentials-update-interval"`
@@ -662,8 +662,8 @@ func NewConfig() *Config {
 	flag.Var(cfg.Oauth2GrantTokeninfoKeys, "oauth2-grant-tokeninfo-keys", "non-empty comma separated list configures keys to preserve in OAuth2 Grant Flow tokeninfo")
 	flag.StringVar(&cfg.Oauth2TokenCookieName, "oauth2-token-cookie-name", "oauth2-grant", "sets the name of the cookie where the encrypted token is stored")
 	flag.IntVar(&cfg.Oauth2TokenCookieRemoveSubdomains, "oauth2-token-cookie-remove-subdomains", 1, "sets the number of subdomains to remove from the callback request hostname to obtain token cookie domain")
-	flag.DurationVar(&cfg.OidcDiscoveryTimeout, "oidc-discovery-timeout", 10*time.Second, "sets the timeout of a single OIDC discovery request")
-	flag.IntVar(&cfg.OidcDiscoveryRetries, "oidc-discovery-retries", 3, "sets the number of OIDC discovery attempts")
+	flag.DurationVar(&cfg.OidcDiscoveryTimeout, "oidc-discovery-timeout", 3*time.Second, "sets the timeout of a single OIDC discovery request")
+	flag.IntVar(&cfg.OidcDiscoveryAttempts, "oidc-discovery-attempts", 3, "sets the number of OIDC discovery attempts")
 	flag.DurationVar(&cfg.OidcDiscoveryRetryBackoff, "oidc-discovery-retry-backoff", 500*time.Millisecond, "sets the base wait between OIDC discovery attempts, multiplied by the attempt number")
 	flag.BoolVar(&cfg.Oauth2GrantInsecure, "oauth2-grant-insecure", false, "omits Secure attribute of the token cookie and uses http scheme for callback url")
 	flag.DurationVar(&cfg.WebhookTimeout, "webhook-timeout", 2*time.Second, "sets the webhook request timeout duration")
@@ -1215,7 +1215,7 @@ func (c *Config) ToOptions() skipper.Options {
 		OIDCDistributedClaimsTimeout:       c.OidcDistributedClaimsTimeout,
 		OIDCCookieRemoveSubdomains:         c.OIDCCookieRemoveSubdomains,
 		OIDCDiscoveryTimeout:               c.OidcDiscoveryTimeout,
-		OIDCDiscoveryRetries:               c.OidcDiscoveryRetries,
+		OIDCDiscoveryAttempts:              c.OidcDiscoveryAttempts,
 		OIDCDiscoveryRetryBackoff:          c.OidcDiscoveryRetryBackoff,
 		CredentialsPaths:                   c.CredentialPaths.values,
 		CredentialsUpdateInterval:          c.CredentialsUpdateInterval,

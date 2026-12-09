@@ -2082,7 +2082,7 @@ func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
 
 	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{
 		DiscoveryTimeout:      50 * time.Millisecond,
-		DiscoveryRetries:      2,
+		DiscoveryAttempts:     2,
 		DiscoveryRetryBackoff: 10 * time.Millisecond,
 	}).(*tokenOidcSpec)
 	args := []any{slow.URL, "client-id", "client-secret", slow.URL + "/redirect", "", ""}
@@ -2110,24 +2110,24 @@ func TestDiscoverOidcProviderDefaultsForNonPositiveOptions(t *testing.T) {
 		minElapsed time.Duration
 	}{
 		{
-			name:      "zero retries means 3 attempts",
-			opts:      OidcOptions{DiscoveryRetries: 0, DiscoveryRetryBackoff: time.Millisecond},
+			name:      "zero attempts means 3 attempts",
+			opts:      OidcOptions{DiscoveryAttempts: 0, DiscoveryRetryBackoff: time.Millisecond},
 			wantCalls: 3,
 		},
 		{
-			name:      "negative retries means 3 attempts",
-			opts:      OidcOptions{DiscoveryRetries: -1, DiscoveryRetryBackoff: time.Millisecond},
+			name:      "negative attempts means 3 attempts",
+			opts:      OidcOptions{DiscoveryAttempts: -1, DiscoveryRetryBackoff: time.Millisecond},
 			wantCalls: 3,
 		},
 		{
 			name:       "zero backoff means 500ms",
-			opts:       OidcOptions{DiscoveryRetries: 2},
+			opts:       OidcOptions{DiscoveryAttempts: 2},
 			wantCalls:  2,
 			minElapsed: 500 * time.Millisecond,
 		},
 		{
 			name:       "negative backoff means 500ms",
-			opts:       OidcOptions{DiscoveryRetries: 2, DiscoveryRetryBackoff: -time.Second},
+			opts:       OidcOptions{DiscoveryAttempts: 2, DiscoveryRetryBackoff: -time.Second},
 			wantCalls:  2,
 			minElapsed: 500 * time.Millisecond,
 		},
@@ -2167,7 +2167,7 @@ func TestDiscoverOidcProviderStopsOnCancelledContext(t *testing.T) {
 
 	start := time.Now()
 	_, err := discoverOidcProvider(ctx, srv.URL, OidcOptions{
-		DiscoveryRetries:      5,
+		DiscoveryAttempts:     5,
 		DiscoveryRetryBackoff: 10 * time.Second,
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
