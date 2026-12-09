@@ -1,6 +1,7 @@
 package eskip
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -812,6 +813,56 @@ func TestFilterString(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestForwardPreProcessor(t *testing.T) {
+	t.Run("rewrites forward route and appends loop route", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> status(254) -> <forward>; r2: Path("/health") -> <shunt>;`)
+		got := ForwardPreProcessor(target).Do(routes)
+
+		assert.Len(t, got, 3)
+
+		flag := forwardLoopFlag("r1", target)
+		assert.Equal(t, "r1", got[0].Id)
+		assert.Equal(t, BackendType(NetworkBackend), got[0].BackendType)
+		assert.Equal(t, target, got[0].Backend)
+		assert.Equal(t, []*Filter{{Name: "appendRequestHeader", Args: []interface{}{"x-skipper-request-flags", flag}}}, got[0].Filters)
+
+		assert.Equal(t, "r2", got[1].Id)
+		assert.Equal(t, BackendType(ShuntBackend), got[1].BackendType)
+
+		assert.Equal(t, "r1_loop", got[2].Id)
+		assert.Equal(t, BackendType(ShuntBackend), got[2].BackendType)
+		assert.Equal(t, "", got[2].Backend)
+		assert.Contains(t, got[2].Predicates, &Predicate{
+			Name: "HeaderRegexp",
+			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
+		})
+	})
+
+	t.Run("empty target leaves routes unchanged", func(t *testing.T) {
+		routes := MustParse(`r1: * -> <forward>;`)
+		got := ForwardPreProcessor("").Do(routes)
+		assert.Len(t, got, 1)
+		assert.Equal(t, BackendType(ForwardBackend), got[0].BackendType)
+	})
+
+	t.Run("same route ID with different targets produces distinct flags", func(t *testing.T) {
+		flagA := forwardLoopFlag("r1", "http://cluster-b.example")
+		flagB := forwardLoopFlag("r1", "http://cluster-c.example")
+		assert.NotEqual(t, flagA, flagB)
+		assert.Equal(t, flagA, forwardLoopFlag("r1", "http://cluster-b.example"))
+	})
+
+	t.Run("forward backend roundtrip string", func(t *testing.T) {
+		routes := MustParse(`r1: PathSubtree("/") -> <forward>;`)
+		s := String(routes...)
+		assert.Contains(t, s, "<forward>")
+		parsed, err := Parse(s)
+		assert.NoError(t, err)
+		assert.True(t, EqLists(routes, parsed))
+	})
 }
 
 func BenchmarkParsePredicates(b *testing.B) {
