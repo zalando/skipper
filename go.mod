@@ -36,7 +36,7 @@ require (
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/quic-go/quic-go v0.63.0
+	github.com/quic-go/quic-go v0.66.0
 	github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/sarslanhan/cronmask v0.0.0-20230801193303-54e29300a091
