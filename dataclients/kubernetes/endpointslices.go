@@ -44,10 +44,10 @@ func (eps *skipperEndpointSlice) getEndpointSlicePort(protocol, pName string, pV
 		// https://pkg.go.dev/k8s.io/api/core/v1#ServicePort
 		// Optional if only one ServicePort is defined on this service.
 		// Therefore empty name match is fine.
-		if p.Name == pName {
+		if p.Name == pName && p.Protocol == protocol {
 			return p
 		}
-		if pValue != 0 && p.Port == pValue {
+		if pValue != 0 && p.Port == pValue && p.Protocol == protocol {
 			return p
 		}
 	}

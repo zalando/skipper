@@ -11,6 +11,7 @@ type endpointID struct {
 	definitions.ResourceID
 	TargetPort string
 	Protocol   string
+	L4Protocol string
 }
 
 type endpoint struct {
