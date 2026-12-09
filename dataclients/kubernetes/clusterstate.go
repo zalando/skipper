@@ -95,6 +95,7 @@ func (state *clusterState) GetEndpointsByService(namespace, name, protocol strin
 	epID := endpointID{
 		ResourceID: newResourceID(namespace, name),
 		Protocol:   protocol,
+		L4Protocol: servicePort.Protocol,
 		TargetPort: servicePort.TargetPort.String(),
 	}
 
@@ -130,6 +131,7 @@ func (state *clusterState) GetEndpointSlicesByService(zone, namespace, name, pro
 	epID := endpointID{
 		ResourceID: newResourceID(namespace, name),
 		Protocol:   cacheScheme,
+		L4Protocol: servicePort.Protocol,
 		TargetPort: servicePort.TargetPort.String(),
 	}
 
@@ -140,7 +142,11 @@ func (state *clusterState) GetEndpointSlicesByService(zone, namespace, name, pro
 		targets = cached
 	} else {
 		if eps, ok := state.endpointSlices[epID.ResourceID]; ok {
-			targets = eps.targetsByServicePort("TCP", protocol, annotationSet, servicePort)
+			transportProtocol := servicePort.Protocol
+			if transportProtocol == "" {
+				transportProtocol = "TCP"
+			}
+			targets = eps.targetsByServicePort(transportProtocol, protocol, annotationSet, servicePort)
 		} else {
 			return nil
 		}
@@ -193,7 +199,8 @@ func (state *clusterState) getEndpointAddresses(zone, namespace, name string) []
 func (state *clusterState) GetEndpointsByTarget(namespace, name, protocol, scheme string, target *definitions.BackendPort) []string {
 	epID := endpointID{
 		ResourceID: newResourceID(namespace, name),
-		Protocol:   protocol,
+		Protocol:   scheme,
+		L4Protocol: protocol,
 		TargetPort: target.String(),
 	}
 
@@ -221,7 +228,8 @@ func (state *clusterState) GetEndpointsByTarget(namespace, name, protocol, schem
 func (state *clusterState) GetEndpointSlicesByTarget(zone, namespace, name, protocol, scheme string, annotationSet bool, target *definitions.BackendPort, rgc *routeGroupContext) []skipperEndpoint {
 	epID := endpointID{
 		ResourceID: newResourceID(namespace, name),
-		Protocol:   protocol,
+		Protocol:   scheme,
+		L4Protocol: protocol,
 		TargetPort: target.String(),
 	}
 
