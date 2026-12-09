@@ -7,3 +7,4 @@
 - When I ask for a specific change, make ONLY that change - do not add "improvements" or "optimizations."
 - Do not refactor code unless I specifically request it.
 - Suggest changes to errors but WAIT for explicit approval before executing any suggested changes.
+- Follow [AI usage](./CONTRIBUTING.md#ai-usage): keep issue descriptions, PR summaries, and review comments concise. State the problem briefly; do not post full TDDs or walls of text.

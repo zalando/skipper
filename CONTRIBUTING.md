@@ -54,6 +54,10 @@ Your commit messages ideally can answer two questions: what changed and why. The
 
 When creating a pull request, its comment should reference the corresponding issue id.
 
+### AI usage
+
+AI tools can help you research code, but please write issue descriptions, PR summaries, and review comments in your own concise words. Do not paste full TDDs or walls of AI-generated text into issues or PRs; state the problem concisely and discuss design options in the comments. Maintainers have limited review bandwidth, and you are responsible for understanding and explaining all submitted code.
+
 **Have fun and enjoy hacking!**
 
 ## Governance - final decisions
