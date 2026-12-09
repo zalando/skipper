@@ -1085,7 +1085,6 @@ func WithParams(p Params) *Proxy {
 		onPanicSometimes:         rate.Sometimes{First: 3, Interval: 1 * time.Minute},
 		cr:                       cr,
 		baggagePropagator:        autoprop.NewTextMapPropagator(),
-		h3cr:                     h3cr,
 		h3Transport:              h3Tr,
 	}
 }
