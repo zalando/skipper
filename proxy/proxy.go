@@ -538,7 +538,6 @@ type Proxy struct {
 	onPanicSometimes         rate.Sometimes
 	cr                       *snet.CertReloader
 	baggagePropagator        propagation.TextMapPropagator
-	h3cr                     *snet.CertReloader
 	h3Transport              *http3.Transport
 }
 
