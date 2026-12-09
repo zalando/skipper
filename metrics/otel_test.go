@@ -349,10 +349,11 @@ func TestOTelHistogramViewsEmptyBuckets(t *testing.T) {
 
 func TestOTelExponentialHistograms(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		opts       Options
-		wantScale  int32
-		wantBounds []float64
+		name         string
+		opts         Options
+		extraLookups []time.Duration
+		wantScale    int32
+		wantBounds   []float64
 	}{
 		{
 			name: "defaults keep sdk default explicit buckets",
@@ -361,6 +362,15 @@ func TestOTelExponentialHistograms(t *testing.T) {
 			},
 			wantScale:  DefaultOTelExponentialHistogramMaxScale,
 			wantBounds: []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000},
+		},
+		{
+			name: "defaults downscale from 1ms to 10s to scale 3",
+			opts: Options{
+				EnableOTelExponentialHistograms: true,
+			},
+			extraLookups: []time.Duration{10 * time.Second},
+			wantScale:    3,
+			wantBounds:   []float64{0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000},
 		},
 		{
 			name: "custom options keep custom explicit buckets",
@@ -383,6 +393,9 @@ func TestOTelExponentialHistograms(t *testing.T) {
 			t.Cleanup(o.Close)
 
 			o.MeasureRouteLookup(time.Now().Add(-time.Millisecond))
+			for _, d := range tt.extraLookups {
+				o.MeasureRouteLookup(time.Now().Add(-d))
+			}
 			o.MeasureResponseSize("host", 1024)
 
 			var rm metricdata.ResourceMetrics
@@ -433,7 +446,7 @@ func TestParseOTelExponentialHistogramOptions(t *testing.T) {
 		{
 			name:   "defaults",
 			values: nil,
-			want:   OTelExponentialHistogramOptions{MaxSize: 160, MaxScale: 3},
+			want:   OTelExponentialHistogramOptions{MaxSize: 160, MaxScale: 20},
 		},
 		{
 			name:   "all keys",

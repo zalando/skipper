@@ -341,13 +341,17 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 
 const (
 	// DefaultOTelExponentialHistogramMaxSize is the default maximum number of
-	// buckets of an OTel exponential histogram.
+	// buckets of an OTel exponential histogram, as defined by the OTel
+	// specification.
 	DefaultOTelExponentialHistogramMaxSize = 160
 
 	// DefaultOTelExponentialHistogramMaxScale is the default maximum scale of an
-	// OTel exponential histogram. Scale 3 matches Prometheus native histograms
-	// with a bucket factor of 1.1.
-	DefaultOTelExponentialHistogramMaxScale = 3
+	// OTel exponential histogram, as defined by the OTel specification.
+	// Histograms start at this highest resolution and are downscaled
+	// automatically until the observed values fit into MaxSize buckets.
+	// For latencies from 1ms to 10s this ends at scale 3, which matches
+	// Prometheus native histograms with a bucket factor of 1.1.
+	DefaultOTelExponentialHistogramMaxScale = 20
 
 	// OTelExponentialHistogramSuffix is appended to the name of a duration
 	// histogram to name its additional exponential histogram stream.

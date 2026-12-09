@@ -373,13 +373,19 @@ metric with the suffix `_exponential`, for example
 exported with explicit buckets only. The aggregation can be tuned
 with comma separated key=value pairs:
 
-    -otel-exponential-histogram-options=max-size=160,max-scale=3,no-min-max=false
+    -otel-exponential-histogram-options=max-size=160,max-scale=20,no-min-max=false
 
 | Key | Default | Description |
 |---|---|---|
 | `max-size` | `160` | Maximum number of buckets per histogram, at least 2. |
-| `max-scale` | `3` | Maximum resolution scale, from -10 to 20. Scale 3 matches Prometheus native histograms with bucket factor 1.1. The scale is lowered automatically when the observed values do not fit into `max-size` buckets. |
+| `max-scale` | `20` | Maximum resolution scale, from -10 to 20. |
 | `no-min-max` | `false` | Do not record min and max values. |
+
+The defaults are those of the OTel specification. Histograms start at the
+highest resolution and are downscaled automatically until the observed values
+fit into `max-size` buckets. For latencies from 1ms to 10s this ends at
+scale 3, which matches Prometheus native histograms with bucket factor 1.1.
+Narrower value ranges keep a higher resolution.
 
 Histograms with different scales can be merged by downscaling, so
 differently configured instances stay compatible.

@@ -459,7 +459,7 @@ func NewConfig() *Config {
 	flag.BoolVar(&cfg.EnablePrometheusNativeHistograms, "enable-prometheus-native-histograms", false, "enables prometheus native histograms in addition to the classic bucketed histograms")
 	flag.Float64Var(&cfg.PrometheusNativeHistogramBucketFactor, "prometheus-native-histogram-bucket-factor", metrics.DefaultNativeHistogramFactor, "resolution of prometheus native histograms, must be greater than 1, defaults to 1.1 when native histograms are enabled")
 	flag.BoolVar(&cfg.EnableOTelExponentialHistograms, "enable-otel-exponential-histograms", false, "enables otel base-2 exponential histograms in addition to the explicit bucket histograms, exported with the suffix _exponential")
-	flag.Var(&cfg.OTelExponentialHistogramOptionsMap, "otel-exponential-histogram-options", "tunes otel exponential histograms, comma separated key=value pairs of max-size (default 160), max-scale (default 3, from -10 to 20) and no-min-max (default false)")
+	flag.Var(&cfg.OTelExponentialHistogramOptionsMap, "otel-exponential-histogram-options", "tunes otel exponential histograms, comma separated key=value pairs of max-size (default 160), max-scale (default 20, from -10 to 20) and no-min-max (default false)")
 	flag.Var(cfg.FilterPlugins, "filter-plugin", "set a custom filter plugins to load, a comma separated list of name and arguments")
 	flag.Var(cfg.PredicatePlugins, "predicate-plugin", "set a custom predicate plugins to load, a comma separated list of name and arguments")
 	flag.Var(cfg.DataclientPlugins, "dataclient-plugin", "set a custom dataclient plugins to load, a comma separated list of name and arguments")
