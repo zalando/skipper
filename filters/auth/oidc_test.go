@@ -3,10 +3,12 @@ package auth
 import (
 	"cmp"
 	"compress/flate"
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -2139,7 +2141,7 @@ func TestDiscoverOidcProviderDefaultsForNonPositiveOptions(t *testing.T) {
 			defer srv.Close()
 
 			start := time.Now()
-			if _, err := discoverOidcProvider(srv.URL, tt.opts); err == nil {
+			if _, err := discoverOidcProvider(context.Background(), srv.URL, tt.opts); err == nil {
 				t.Fatal("expected discovery to fail")
 			}
 			if got := calls.Load(); got != tt.wantCalls {
@@ -2149,5 +2151,32 @@ func TestDiscoverOidcProviderDefaultsForNonPositiveOptions(t *testing.T) {
 				t.Errorf("elapsed %v, want at least %v", elapsed, tt.minElapsed)
 			}
 		})
+	}
+}
+
+func TestDiscoverOidcProviderStopsOnCancelledContext(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := discoverOidcProvider(ctx, srv.URL, OidcOptions{
+		DiscoveryRetries:      5,
+		DiscoveryRetryBackoff: 10 * time.Second,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got error %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("retry loop did not stop early, took %v", elapsed)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("attempts: got %d, want 1", got)
 	}
 }

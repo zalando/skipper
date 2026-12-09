@@ -117,31 +117,43 @@ type OidcOptions struct {
 	OpenTracingClientTraceByTag bool
 }
 
+const (
+	defaultOidcDiscoveryTimeout = 10 * time.Second
+	defaultOidcDiscoveryRetries = 3
+	defaultOidcDiscoveryBackoff = 500 * time.Millisecond
+)
+
 // discoverOidcProvider loads the OIDC configuration of the issuer. Every
 // attempt has a deadline, failed attempts are retried with a linear backoff.
-func discoverOidcProvider(issuer string, o OidcOptions) (*oidc.Provider, error) {
+func discoverOidcProvider(ctx context.Context, issuer string, o OidcOptions) (*oidc.Provider, error) {
 	timeout, attempts, backoff := o.DiscoveryTimeout, o.DiscoveryRetries, o.DiscoveryRetryBackoff
 	if timeout <= 0 {
-		timeout = 10 * time.Second
+		timeout = defaultOidcDiscoveryTimeout
 	}
 	if attempts <= 0 {
-		attempts = 3
+		attempts = defaultOidcDiscoveryRetries
 	}
 	if backoff <= 0 {
-		backoff = 500 * time.Millisecond
+		backoff = defaultOidcDiscoveryBackoff
 	}
 
 	var err error
 	for i := 1; i <= attempts; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		actx, cancel := context.WithTimeout(ctx, timeout)
 		var p *oidc.Provider
-		p, err = oidc.NewProvider(ctx, issuer)
+		p, err = oidc.NewProvider(actx, issuer)
 		cancel()
 		if err == nil {
 			return p, nil
 		}
 		if i < attempts {
-			time.Sleep(time.Duration(i) * backoff)
+			t := time.NewTimer(time.Duration(i) * backoff)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			}
 		}
 	}
 	return nil, err
@@ -277,7 +289,7 @@ func (s *tokenOidcSpec) CreateFilter(args []any) (filters.Filter, error) {
 		return nil, filters.ErrInvalidFilterParameters
 	}
 
-	provider, err := discoverOidcProvider(issuerURL.String(), s.options)
+	provider, err := discoverOidcProvider(context.Background(), issuerURL.String(), s.options)
 	if err != nil {
 		log.Errorf("Failed to create new provider %s: %v.", issuerURL, err)
 		return nil, filters.ErrInvalidFilterParameters
