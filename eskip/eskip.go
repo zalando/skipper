@@ -234,6 +234,37 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 			routes[i].Backend = fb.target
 			routes[i].BackendType = NetworkBackend
 			routes[i].Filters = nil // important to not run duplicate set of filters
+
+			routes[i].Filters = []*Filter{
+				{
+					Name: "setRequestHeader",
+					Args: []interface{}{"x-skipper-request-flags", routes[i].Id},
+				},
+			}
+
+			loopRoute := routes[i].Copy()
+			loopRoute.Id += "_loop"
+			loopRoute.BackendType = ShuntBackend
+			loopRoute.Backend = ""
+			loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
+				Name: "Header",
+				Args: []interface{}{"x-skipper-request-flags", routes[i].Id},
+			})
+			loopRoute.Filters = []*Filter{
+				{
+					Name: "setResponseHeader",
+					Args: []interface{}{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", routes[i].Id)},
+				},
+				{
+					Name: "status",
+					Args: []interface{}{465},
+				},
+				{
+					Name: "inlineContent",
+					Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", routes[i].Id)},
+				},
+			}
+
 		}
 	}
 
