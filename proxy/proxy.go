@@ -1421,11 +1421,12 @@ func (p *Proxy) do(ctx *context, parentSpan ot.Span) (err error) {
 	}
 	parentSpan.SetTag(SkipperRouteIDTag, route.Id)
 
-	if route.BackendType == eskip.NetworkBackend && len(route.Route.Filters) == 1 && route.Route.Filters[0].Name == filters.SetRequestHeaderName && route.Route.Filters[0].Args[0] == "x-skipper-request-flags" {
+	// TODO(sszuecs): think about the condition and test it
+	if route.BackendType == eskip.NetworkBackend && len(route.Route.Filters) == 1 && route.Route.Filters[0].Name == filters.SetRequestHeaderName && route.Route.Filters[0].Args[0] == "x-skipper-request-flags" && route.Route.Filters[0].Args[1] == route.Id {
 		// forward-backend loop detected
 		perr := &proxyError{
-			err:  fmt.Errorf("routing loop detected"),
-			code: 465,
+			err:  fmt.Errorf("routing loop detected"), // TODO(sszuecs): should be a typed error for tests
+			code: 465,                                 // TODO(sszuecs): status code?
 		}
 		p.makeErrorResponse(ctx, perr)
 		return perr
