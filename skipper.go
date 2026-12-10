@@ -181,6 +181,9 @@ type Options struct {
 	// Override in tests or on non-standard platforms.
 	ReadMemoryLimit func() (int64, error)
 
+	// CustomTemplateLookup resolves placeholders not found in built-in template sources or path parameters.
+	CustomTemplateLookup filters.TemplateLookup
+
 	// List of custom filter specifications.
 	CustomFilters []filters.Spec
 
@@ -2788,6 +2791,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 
 	proxyFlags := proxy.Flags(o.ProxyOptions) | o.ProxyFlags
 	proxyParams := proxy.Params{
+		CustomTemplateLookup:             o.CustomTemplateLookup,
 		Routing:                          routing,
 		Flags:                            proxyFlags,
 		Metrics:                          mtr,

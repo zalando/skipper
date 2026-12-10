@@ -35,6 +35,24 @@ Template placeholder is replaced by the value that is looked up in the following
     - `${request.clientIP}` - request remote IP address similar to [ClientIP](predicates.md#clientip) predicate
 * response headers (if starts with `response.header.` prefix, e.g `${response.header.Location}` is replaced by `Location` response header value)
 * filter context path parameters (e.g. `${id}` is replaced by `id` path parameter value)
+* custom template lookup configured with `skipper.Options.CustomTemplateLookup`
+
+Built-in lookups are evaluated first. A non-empty path parameter is next; only when it is empty is `CustomTemplateLookup` called with the current filter context and the full placeholder name. A custom lookup result of `""` is missing, and template resolution continues to follow the filter's missing-value behavior. Custom lookups cannot override built-in results or non-empty path parameters.
+
+When using `proxy.WithParams` directly, configure `proxy.Params.CustomTemplateLookup` instead. Neither configuration adds automatic State Bag lookups.
+
+Configure the callback before starting Skipper. It may be invoked concurrently for requests and across filter request/response phases, so the callback is responsible for synchronizing any shared state it uses. The callback receives the current filter context; request/response values therefore reflect the phase in which the template is evaluated. No sanitization is performed on values returned by the callback.
+
+```go
+options := &skipper.Options{
+    CustomTemplateLookup: func(ctx filters.FilterContext, name string) string {
+        if name == "tenant" {
+            return tenantForRequest(ctx.Request())
+        }
+        return ""
+    },
+}
+```
 
 Missing value interpretation depends on the filter.
 
