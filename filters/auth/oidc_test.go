@@ -3,10 +3,12 @@ package auth
 import (
 	"cmp"
 	"compress/flate"
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,6 +22,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"text/template"
 	"time"
@@ -2061,5 +2064,119 @@ func TestOidcSpecRedactArgs(t *testing.T) {
 	}
 	if args[paramClientSecret] != "client-secret" {
 		t.Errorf("original args modified: %v", args)
+	}
+}
+
+func TestCreateFilterOIDCDiscoveryTimeout(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow.Close()
+	defer close(release)
+
+	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{
+		DiscoveryTimeout:      50 * time.Millisecond,
+		DiscoveryAttempts:     2,
+		DiscoveryRetryBackoff: 10 * time.Millisecond,
+	}).(*tokenOidcSpec)
+	args := []any{slow.URL, "client-id", "client-secret", slow.URL + "/redirect", "", ""}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := spec.CreateFilter(args)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+		assert.EqualValues(t, 2, calls.Load())
+	case <-time.After(5 * time.Second):
+		t.Fatal("CreateFilter did not return after the discovery timeout")
+	}
+}
+
+func TestDiscoverOidcProviderDefaultsForNonPositiveOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		opts       OidcOptions
+		wantCalls  int32
+		minElapsed time.Duration
+	}{
+		{
+			name:      "zero attempts means 3 attempts",
+			opts:      OidcOptions{DiscoveryAttempts: 0, DiscoveryRetryBackoff: time.Millisecond},
+			wantCalls: 3,
+		},
+		{
+			name:      "negative attempts means 3 attempts",
+			opts:      OidcOptions{DiscoveryAttempts: -1, DiscoveryRetryBackoff: time.Millisecond},
+			wantCalls: 3,
+		},
+		{
+			name:       "zero backoff means 500ms",
+			opts:       OidcOptions{DiscoveryAttempts: 2},
+			wantCalls:  2,
+			minElapsed: 500 * time.Millisecond,
+		},
+		{
+			name:       "negative backoff means 500ms",
+			opts:       OidcOptions{DiscoveryAttempts: 2, DiscoveryRetryBackoff: -time.Second},
+			wantCalls:  2,
+			minElapsed: 500 * time.Millisecond,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+
+			start := time.Now()
+			if _, err := discoverOidcProvider(context.Background(), srv.URL, tt.opts); err == nil {
+				t.Fatal("expected discovery to fail")
+			}
+			if got := calls.Load(); got != tt.wantCalls {
+				t.Errorf("attempts: got %d, want %d", got, tt.wantCalls)
+			}
+			if elapsed := time.Since(start); elapsed < tt.minElapsed {
+				t.Errorf("elapsed %v, want at least %v", elapsed, tt.minElapsed)
+			}
+		})
+	}
+}
+
+func TestDiscoverOidcProviderStopsOnCancelledContext(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := discoverOidcProvider(ctx, srv.URL, OidcOptions{
+		DiscoveryAttempts:     5,
+		DiscoveryRetryBackoff: 10 * time.Second,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got error %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("retry loop did not stop early, took %v", elapsed)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("attempts: got %d, want 1", got)
 	}
 }

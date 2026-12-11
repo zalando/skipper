@@ -1127,6 +1127,15 @@ type Options struct {
 	// the callback request hostname to obtain token cookie domain.
 	OIDCCookieRemoveSubdomains int
 
+	// OIDCDiscoveryTimeout sets the timeout of a single OIDC discovery request (default 3s).
+	OIDCDiscoveryTimeout time.Duration
+
+	// OIDCDiscoveryAttempts sets the number of OIDC discovery attempts (default 3).
+	OIDCDiscoveryAttempts int
+
+	// OIDCDiscoveryRetryBackoff sets the base wait between OIDC discovery attempts (default 500ms).
+	OIDCDiscoveryRetryBackoff time.Duration
+
 	// SecretsRegistry to store and load secretsencrypt
 	SecretsRegistry *secrets.Registry
 
@@ -2295,6 +2304,9 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 			CookieRemoveSubdomains:      &o.OIDCCookieRemoveSubdomains,
 			CookieValidity:              o.OIDCCookieValidity,
 			Timeout:                     o.OIDCDistributedClaimsTimeout,
+			DiscoveryTimeout:            o.OIDCDiscoveryTimeout,
+			DiscoveryAttempts:           o.OIDCDiscoveryAttempts,
+			DiscoveryRetryBackoff:       o.OIDCDiscoveryRetryBackoff,
 			MaxIdleConns:                o.IdleConnectionsPerHost,
 			Tracer:                      tracer,
 			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
