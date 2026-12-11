@@ -55,6 +55,9 @@ type OTel struct {
 // NewOTel returns a new OTel metrics backend.
 // The OTLP endpoint is configured via OTEL_EXPORTER_OTLP_ENDPOINT or
 // OTEL_EXPORTER_OTLP_METRICS_ENDPOINT environment variables.
+// The histogram aggregation of the duration histograms is selected via
+// OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION.
+// Options.HistogramBuckets apply to explicit bucket histograms only.
 func NewOTel(opts Options) (*OTel, error) {
 	exporter, err := otlpmetrichttp.New(context.Background())
 	if err != nil {
@@ -78,8 +81,6 @@ func newOTelWithReaderAndMeter(opts Options, reader sdkmetric.Reader, meterOverr
 		namespace = strings.TrimSuffix(opts.Prefix, ".")
 	}
 
-	histogramBuckets := opts.HistogramBuckets
-
 	responseSizeBuckets := DefaultResponseSizeBuckets
 	if len(opts.ResponseSizeBuckets) > 1 {
 		responseSizeBuckets = opts.ResponseSizeBuckets
@@ -90,7 +91,7 @@ func newOTelWithReaderAndMeter(opts Options, reader sdkmetric.Reader, meterOverr
 		requestSizeBuckets = opts.RequestSizeBuckets
 	}
 
-	views := otelHistogramViews(namespace, histogramBuckets, responseSizeBuckets, requestSizeBuckets)
+	views := otelHistogramViews(namespace, responseSizeBuckets, requestSizeBuckets)
 
 	provider := sdkmetric.NewMeterProvider(
 		sdkmetric.WithReader(reader),
@@ -116,10 +117,18 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 
 	o := &OTel{opts: opts, provider: provider}
 
+	// Advisory boundaries are used only if the reader selects explicit bucket histograms.
+	var durationBuckets []float64
+	if len(opts.HistogramBuckets) > 0 {
+		durationBuckets = opts.HistogramBuckets
+	}
+	durationAdvice := metric.WithExplicitBucketBoundaries(durationBuckets...)
+
 	if o.routeLookupM, err = meter.Float64Histogram(
 		namespace+"_route_lookup_duration_seconds",
 		metric.WithDescription("Duration in seconds of a route lookup."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -135,6 +144,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_response_duration_seconds",
 		metric.WithDescription("Duration in seconds of a response."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -151,6 +161,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_create_duration_seconds",
 		metric.WithDescription("Duration in seconds of filter creation."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -159,6 +170,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_request_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter request."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -167,6 +179,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_all_request_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter request by all filters."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -175,6 +188,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_all_combined_request_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter request combined by all filters."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -191,6 +205,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_backend_duration_seconds",
 		metric.WithDescription("Duration in seconds of a proxy backend."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -199,6 +214,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_backend_combined_duration_seconds",
 		metric.WithDescription("Duration in seconds of a proxy backend combined."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -207,6 +223,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_response_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter response."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -215,6 +232,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_all_response_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter response by all filters."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -223,6 +241,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_filter_all_combined_response_duration_seconds",
 		metric.WithDescription("Duration in seconds of a filter response combined by all filters."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -231,6 +250,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_serve_route_duration_seconds",
 		metric.WithDescription("Duration in seconds of serving a route."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -246,6 +266,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_serve_host_duration_seconds",
 		metric.WithDescription("Duration in seconds of serving a host."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -261,6 +282,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_proxy_total_duration_seconds",
 		metric.WithDescription("Total duration in seconds of skipper latency."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -269,6 +291,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_proxy_request_duration_seconds",
 		metric.WithDescription("Duration in seconds of skipper latency for request."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -277,6 +300,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_proxy_response_duration_seconds",
 		metric.WithDescription("Duration in seconds of skipper latency for response."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -285,6 +309,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_backend_5xx_duration_seconds",
 		metric.WithDescription("Duration in seconds of backend 5xx."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -307,6 +332,7 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 		namespace+"_custom_duration_seconds",
 		metric.WithDescription("Duration in seconds of custom metrics."),
 		metric.WithUnit("s"),
+		durationAdvice,
 	); err != nil {
 		return nil, err
 	}
@@ -335,63 +361,19 @@ func newOTelInstruments(opts Options, namespace string, provider *sdkmetric.Mete
 	return o, nil
 }
 
-// otelHistogramViews returns sdkmetric views that configure explicit bucket boundaries per instrument.
-func otelHistogramViews(namespace string, durationBuckets, responseSizeBuckets, requestSizeBuckets []float64) []sdkmetric.View {
-	durationNames := []string{
-		namespace + "_route_lookup_duration_seconds",
-		namespace + "_response_duration_seconds",
-		namespace + "_filter_create_duration_seconds",
-		namespace + "_filter_request_duration_seconds",
-		namespace + "_filter_all_request_duration_seconds",
-		namespace + "_filter_all_combined_request_duration_seconds",
-		namespace + "_backend_duration_seconds",
-		namespace + "_backend_combined_duration_seconds",
-		namespace + "_filter_response_duration_seconds",
-		namespace + "_filter_all_response_duration_seconds",
-		namespace + "_filter_all_combined_response_duration_seconds",
-		namespace + "_serve_route_duration_seconds",
-		namespace + "_serve_host_duration_seconds",
-		namespace + "_proxy_total_duration_seconds",
-		namespace + "_proxy_request_duration_seconds",
-		namespace + "_proxy_response_duration_seconds",
-		namespace + "_backend_5xx_duration_seconds",
-		namespace + "_custom_duration_seconds",
+// otelHistogramViews returns sdkmetric views that configure explicit bucket
+// histograms for the size instruments.
+func otelHistogramViews(namespace string, responseSizeBuckets, requestSizeBuckets []float64) []sdkmetric.View {
+	return []sdkmetric.View{
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Name: namespace + "_response_size_bytes"},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: responseSizeBuckets}},
+		),
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Name: namespace + "_backend_request_header_bytes"},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: requestSizeBuckets}},
+		),
 	}
-
-	views := make([]sdkmetric.View, 0, len(durationNames)+2)
-
-	if len(durationBuckets) > 0 {
-		for _, name := range durationNames {
-			views = append(views, sdkmetric.NewView(
-				sdkmetric.Instrument{Name: name},
-				sdkmetric.Stream{
-					Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
-						Boundaries: durationBuckets,
-					},
-				},
-			))
-		}
-	}
-
-	views = append(views, sdkmetric.NewView(
-		sdkmetric.Instrument{Name: namespace + "_response_size_bytes"},
-		sdkmetric.Stream{
-			Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
-				Boundaries: responseSizeBuckets,
-			},
-		},
-	))
-
-	views = append(views, sdkmetric.NewView(
-		sdkmetric.Instrument{Name: namespace + "_backend_request_header_bytes"},
-		sdkmetric.Stream{
-			Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
-				Boundaries: requestSizeBuckets,
-			},
-		},
-	))
-
-	return views
 }
 
 func (o *OTel) sinceS(start time.Time) float64 {

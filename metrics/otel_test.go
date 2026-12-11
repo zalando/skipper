@@ -3,6 +3,7 @@ package metrics
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -339,9 +340,8 @@ func TestOTelPrefix(t *testing.T) {
 }
 
 func TestOTelHistogramViewsEmptyBuckets(t *testing.T) {
-	// otelHistogramViews with empty durationBuckets skips the duration view loop
-	// but still appends the two size views.
-	views := otelHistogramViews("skipper", nil, DefaultResponseSizeBuckets, DefaultRequestSizeBuckets)
+	// otelHistogramViews configures the two size views only.
+	views := otelHistogramViews("skipper", DefaultResponseSizeBuckets, DefaultRequestSizeBuckets)
 	if len(views) != 2 {
 		t.Fatalf("expected 2 views (size only), got %d", len(views))
 	}
@@ -376,5 +376,95 @@ func TestOTelSetsGlobalMeterProvider(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected global_test_counter to be collected by OTel MeterProvider")
+	}
+}
+
+func collectOTelHistograms(t *testing.T, opts Options, aggregation sdkmetric.Aggregation, lookups ...time.Duration) map[string]metricdata.Aggregation {
+	t.Helper()
+	opts.DisableCompatibilityDefaults = true
+	reader := sdkmetric.NewManualReader(sdkmetric.WithAggregationSelector(func(k sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+		if k == sdkmetric.InstrumentKindHistogram {
+			return aggregation
+		}
+		return sdkmetric.DefaultAggregationSelector(k)
+	}))
+	o, err := newOTelWithReader(opts, reader)
+	if err != nil {
+		t.Fatalf("newOTelWithReader: %v", err)
+	}
+	t.Cleanup(o.Close)
+
+	for _, d := range lookups {
+		o.MeasureRouteLookup(time.Now().Add(-d))
+	}
+	o.MeasureResponseSize("host", 1024)
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+
+	got := map[string]metricdata.Aggregation{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			got[m.Name] = m.Data
+		}
+	}
+	return got
+}
+
+func TestOTelExplicitHistograms(t *testing.T) {
+	buckets := []float64{0.001, 0.01, 0.1, 1}
+	got := collectOTelHistograms(t, Options{HistogramBuckets: buckets}, sdkmetric.AggregationExplicitBucketHistogram{}, time.Millisecond)
+
+	lookup, ok := got["skipper_route_lookup_duration_seconds"].(metricdata.Histogram[float64])
+	if !ok {
+		t.Fatalf("route lookup: expected explicit histogram, got %T", got["skipper_route_lookup_duration_seconds"])
+	}
+	if b := lookup.DataPoints[0].Bounds; !slices.Equal(b, buckets) {
+		t.Errorf("route lookup: expected bounds %v, got %v", buckets, b)
+	}
+}
+
+func TestOTelExponentialHistograms(t *testing.T) {
+	defaults := sdkmetric.AggregationBase2ExponentialHistogram{MaxSize: 160, MaxScale: 20}
+	for _, tt := range []struct {
+		name      string
+		opts      Options
+		lookups   []time.Duration
+		wantScale int32
+	}{
+		{
+			name:      "defaults",
+			lookups:   []time.Duration{time.Millisecond},
+			wantScale: 20,
+		},
+		{
+			name:      "defaults downscale from 1ms to 10s to scale 3",
+			lookups:   []time.Duration{time.Millisecond, 10 * time.Second},
+			wantScale: 3,
+		},
+		{
+			name:      "histogram buckets are ignored",
+			opts:      Options{HistogramBuckets: []float64{0.001, 0.01, 0.1, 1}},
+			lookups:   []time.Duration{time.Millisecond},
+			wantScale: 20,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := collectOTelHistograms(t, tt.opts, defaults, tt.lookups...)
+
+			lookup, ok := got["skipper_route_lookup_duration_seconds"].(metricdata.ExponentialHistogram[float64])
+			if !ok {
+				t.Fatalf("route lookup: expected exponential histogram, got %T", got["skipper_route_lookup_duration_seconds"])
+			}
+			if s := lookup.DataPoints[0].Scale; s != tt.wantScale {
+				t.Errorf("route lookup: expected scale %d, got %d", tt.wantScale, s)
+			}
+
+			if _, ok := got["skipper_response_size_bytes"].(metricdata.Histogram[float64]); !ok {
+				t.Errorf("response size: expected explicit histogram, got %T", got["skipper_response_size_bytes"])
+			}
+		})
 	}
 }

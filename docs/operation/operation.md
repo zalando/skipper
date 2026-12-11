@@ -524,17 +524,42 @@ Alternatively you can target the metrics endpoint directly:
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `key=value` pairs sent as HTTP headers with every export request. Useful for authentication tokens: `Authorization=Bearer <token>`. |
 | `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | — | Same as above but only for the metrics signal. Takes precedence over `OTEL_EXPORTER_OTLP_HEADERS`. |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10s` | Timeout for each export request, e.g. `30s`. |
-| `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` | — | Metrics-specific export timeout. Takes precedence over `OTEL_EXPORTER_OTLP_TIMEOUT`. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Timeout for each export request in milliseconds, e.g. `30000`. |
+| `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` | — | Metrics-specific export timeout in milliseconds. Takes precedence over `OTEL_EXPORTER_OTLP_TIMEOUT`. |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | none | Payload compression. Set to `gzip` to enable. |
 | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` | — | Metrics-specific compression. Takes precedence over `OTEL_EXPORTER_OTLP_COMPRESSION`. |
 | `OTEL_EXPORTER_OTLP_CERTIFICATE` | — | Path to a PEM-encoded CA certificate file used to verify the collector's TLS certificate. |
 | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | — | Path to the client TLS certificate (mTLS). |
 | `OTEL_EXPORTER_OTLP_CLIENT_KEY` | — | Path to the client TLS private key (mTLS). |
-| `OTEL_METRIC_EXPORT_INTERVAL` | `60s` | How often metrics are pushed to the collector, e.g. `30s`. |
-| `OTEL_METRIC_EXPORT_TIMEOUT` | `30s` | Timeout for a single collection + export cycle. |
+| `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` | `explicit_bucket_histogram` | Set to `base2_exponential_bucket_histogram` to export duration histograms as exponential histograms, see [Exponential histograms](#exponential-histograms). |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | How often metrics are pushed to the collector in milliseconds, e.g. `30000`. |
+| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` | Timeout for a single collection + export cycle in milliseconds. |
 | `OTEL_RESOURCE_ATTRIBUTES` | — | Comma-separated `key=value` resource attributes attached to every exported metric, e.g. `service.name=skipper,deployment.environment=production`. |
 | `OTEL_SERVICE_NAME` | — | Shorthand for setting the `service.name` resource attribute. Takes precedence over the same key in `OTEL_RESOURCE_ATTRIBUTES`. |
+
+#### Exponential histograms
+
+By default the OTel backend exports explicit bucket histograms, using the
+boundaries of `-histogram-metric-buckets`. To export all duration
+histograms as OTLP base-2 exponential histograms instead, set the
+environment variable:
+
+    OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram
+
+The metric names do not change. Size histograms are exported with explicit
+buckets only.
+
+Exponential histograms use the defaults of the OTel specification: at most
+160 buckets and a maximum scale of 20. Histograms start at the highest
+resolution and are downscaled automatically until the observed values fit
+into 160 buckets. For latencies from 1ms to 10s this ends at scale 3, which
+matches Prometheus native histograms with bucket factor 1.1. Narrower value
+ranges keep a higher resolution. The OTel environment variables do not
+specify settings for the bucket count or scale, so Skipper does not provide
+them either.
+
+Histograms with different scales, for example from instances with different
+latency ranges, can be merged by downscaling.
 
 #### Metric names and attributes
 
@@ -557,7 +582,7 @@ Example resource configuration for a Kubernetes deployment:
 OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.monitoring:4318
 OTEL_SERVICE_NAME=skipper-ingress
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,k8s.cluster.name=my-cluster
-OTEL_METRIC_EXPORT_INTERVAL=30s
+OTEL_METRIC_EXPORT_INTERVAL=30000
 ```
 
 #### SDK Self-Observability Metrics
