@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -413,19 +415,133 @@ func collectOTelHistograms(t *testing.T, opts Options, aggregation sdkmetric.Agg
 	return got
 }
 
-func TestOTelExplicitHistograms(t *testing.T) {
-	buckets := []float64{0.001, 0.01, 0.1, 1}
-	got := collectOTelHistograms(t, Options{HistogramBuckets: buckets}, sdkmetric.AggregationExplicitBucketHistogram{}, time.Millisecond)
-
-	lookup, ok := got["skipper_route_lookup_duration_seconds"].(metricdata.Histogram[float64])
-	if !ok {
-		t.Fatalf("route lookup: expected explicit histogram, got %T", got["skipper_route_lookup_duration_seconds"])
+// TestOTelHistogramAggregationFromEnv verifies that
+// OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION selects the
+// aggregation of the duration histograms. The test reader uses the
+// aggregation selection of the real OTLP exporter, so this covers the path
+// from the environment variable through the exporter to the instruments,
+// without the network push.
+//
+// For every case it checks that:
+//   - all duration and size histograms are exported,
+//   - without the variable or with explicit_bucket_histogram, duration
+//     histograms use the -histogram-metric-buckets boundaries as before,
+//   - with base2_exponential_bucket_histogram, duration histograms are
+//     exponential histograms,
+//   - size histograms are explicit with their own boundaries in all cases.
+func TestOTelHistogramAggregationFromEnv(t *testing.T) {
+	durationBuckets := []float64{0.001, 0.01, 0.1, 1}
+	opts := Options{
+		HistogramBuckets:             durationBuckets,
+		ResponseSizeBuckets:          []float64{512, 4096, 65536},
+		RequestSizeBuckets:           []float64{1024, 8192},
+		DisableCompatibilityDefaults: true,
 	}
-	if b := lookup.DataPoints[0].Bounds; !slices.Equal(b, buckets) {
-		t.Errorf("route lookup: expected bounds %v, got %v", buckets, b)
+
+	for _, tt := range []struct {
+		name            string
+		env             string
+		wantExponential bool
+	}{
+		{name: "unset"},
+		{name: "explicit", env: "explicit_bucket_histogram"},
+		{name: "exponential", env: "base2_exponential_bucket_histogram", wantExponential: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.env != "" {
+				t.Setenv("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", tt.env)
+			}
+			exporter, err := otlpmetrichttp.New(t.Context())
+			if err != nil {
+				t.Fatalf("otlpmetrichttp.New: %v", err)
+			}
+			t.Cleanup(func() { _ = exporter.Shutdown(context.Background()) })
+
+			reader := sdkmetric.NewManualReader(sdkmetric.WithAggregationSelector(exporter.Aggregation))
+			o, err := newOTelWithReader(opts, reader)
+			if err != nil {
+				t.Fatalf("newOTelWithReader: %v", err)
+			}
+			t.Cleanup(o.Close)
+
+			durations := map[string]metric.Float64Histogram{
+				"skipper_route_lookup_duration_seconds":                 o.routeLookupM,
+				"skipper_response_duration_seconds":                     o.responseM,
+				"skipper_filter_create_duration_seconds":                o.filterCreateM,
+				"skipper_filter_request_duration_seconds":               o.filterRequestM,
+				"skipper_filter_all_request_duration_seconds":           o.filterAllRequestM,
+				"skipper_filter_all_combined_request_duration_seconds":  o.filterAllCombinedRequestM,
+				"skipper_backend_duration_seconds":                      o.backendM,
+				"skipper_backend_combined_duration_seconds":             o.backendCombinedM,
+				"skipper_filter_response_duration_seconds":              o.filterResponseM,
+				"skipper_filter_all_response_duration_seconds":          o.filterAllResponseM,
+				"skipper_filter_all_combined_response_duration_seconds": o.filterAllCombinedResponseM,
+				"skipper_serve_route_duration_seconds":                  o.serveRouteM,
+				"skipper_serve_host_duration_seconds":                   o.serveHostM,
+				"skipper_proxy_total_duration_seconds":                  o.proxyTotalM,
+				"skipper_proxy_request_duration_seconds":                o.proxyRequestM,
+				"skipper_proxy_response_duration_seconds":               o.proxyResponseM,
+				"skipper_backend_5xx_duration_seconds":                  o.backend5xxM,
+				"skipper_custom_duration_seconds":                       o.customHistogramM,
+			}
+			sizes := map[string]struct {
+				h      metric.Float64Histogram
+				bounds []float64
+			}{
+				"skipper_response_size_bytes":          {o.responseSizeM, opts.ResponseSizeBuckets},
+				"skipper_backend_request_header_bytes": {o.backendRequestHeadersM, opts.RequestSizeBuckets},
+			}
+			for _, h := range durations {
+				h.Record(t.Context(), 0.005)
+			}
+			for _, s := range sizes {
+				s.h.Record(t.Context(), 1024)
+			}
+
+			var rm metricdata.ResourceMetrics
+			if err := reader.Collect(t.Context(), &rm); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			got := map[string]metricdata.Aggregation{}
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					got[m.Name] = m.Data
+				}
+			}
+
+			for name := range durations {
+				switch data := got[name].(type) {
+				case metricdata.ExponentialHistogram[float64]:
+					if !tt.wantExponential {
+						t.Errorf("%s: expected explicit histogram, got exponential", name)
+					}
+				case metricdata.Histogram[float64]:
+					if tt.wantExponential {
+						t.Errorf("%s: expected exponential histogram, got explicit", name)
+					} else if b := data.DataPoints[0].Bounds; !slices.Equal(b, durationBuckets) {
+						t.Errorf("%s: expected bounds %v, got %v", name, durationBuckets, b)
+					}
+				default:
+					t.Errorf("%s: expected histogram, got %T", name, got[name])
+				}
+			}
+
+			for name, s := range sizes {
+				data, ok := got[name].(metricdata.Histogram[float64])
+				if !ok {
+					t.Errorf("%s: expected explicit histogram, got %T", name, got[name])
+					continue
+				}
+				if b := data.DataPoints[0].Bounds; !slices.Equal(b, s.bounds) {
+					t.Errorf("%s: expected bounds %v, got %v", name, s.bounds, b)
+				}
+			}
+		})
 	}
 }
 
+// TestOTelExponentialHistograms verifies the resolution of exponential
+// duration histograms with the defaults of the OTel specification.
 func TestOTelExponentialHistograms(t *testing.T) {
 	defaults := sdkmetric.AggregationBase2ExponentialHistogram{MaxSize: 160, MaxScale: 20}
 	for _, tt := range []struct {
