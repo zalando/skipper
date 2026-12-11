@@ -210,10 +210,11 @@ func TestOpenIDConfigRoutingRebuildOutage(t *testing.T) {
 
 	cache.clear()
 	update(2)
-	if lookup("/protected/0") != nil || discoveries.Swap(0) != protectedRoutes {
-		t.Fatal("cold discovery failure did not invalidate protected routes or was cached")
+	if lookup("/protected/0") != nil || discoveries.Swap(0) != 1 {
+		t.Fatal("cold discovery failure did not invalidate protected routes or was not shared")
 	}
 	unavailable.Store(false)
+	cache.clear()
 	version.Store(2)
 	update(3)
 	newRoute := lookup("/protected/0")
@@ -308,6 +309,7 @@ func TestOpenIDConfigOidcDiscoveryFailureNotCached(t *testing.T) {
 
 	cache := NewOpenIDConfigCache()
 	defer cache.Close()
+	cache.errorTTL = 0
 	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{OpenIDConfigCache: cache, DiscoveryTimeout: time.Second})
 	args := []any{issuer.URL, "client-id", "client-secret", "http://app.test/callback", "email", "email"}
 
@@ -366,5 +368,36 @@ func TestOpenIDConfigOidcDiscoveryTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("discovery did not honor DiscoveryTimeout, took %v", d)
+	}
+}
+
+func TestOpenIDConfigOidcFailingIssuerSharedAcrossFilters(t *testing.T) {
+	noleak.Check(t)
+
+	var requests atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		<-r.Context().Done()
+	}))
+	defer issuer.Close()
+
+	cache := NewOpenIDConfigCache()
+	defer cache.Close()
+	spec := NewOAuthOidcAnyClaimsWithOptions("/foo", secrettest.NewTestRegistry(), OidcOptions{
+		OpenIDConfigCache: cache,
+		DiscoveryTimeout:  50 * time.Millisecond,
+	})
+
+	start := time.Now()
+	for range 100 {
+		if _, err := spec.CreateFilter([]any{issuer.URL, "client-id", "client-secret", "http://app.test/callback", "email", "email"}); err == nil {
+			t.Fatal("expected discovery error")
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected one discovery attempt for a failing issuer, got %d", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("filter creation waited for the discovery timeout repeatedly, took %v", d)
 	}
 }

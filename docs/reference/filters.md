@@ -1676,6 +1676,8 @@ OpenID discovery caching is **enabled by default in Skipper**. The
 discovery documents. The cache is cleared once an hour. Cached documents can
 allow route updates during an issuer outage; after a clear, discovery must
 succeed again.
+Failed discoveries are remembered for 30 seconds, such that many routes using
+the same unavailable issuer do not each wait for the discovery timeout.
 
 The discovery request timeout is controlled by `-oauth2-tokenintrospect-timeout`
 (default: 2 seconds).
