@@ -10,11 +10,24 @@ import (
 	"github.com/zalando/skipper/net"
 )
 
-// OpenIDConfigCache shares successful discovery documents by exact issuer URL.
+// defaultOpenIDConfigErrorTTL bounds how long a failed discovery is remembered,
+// such that many routes using the same failing issuer do not each wait for the
+// discovery timeout.
+const defaultOpenIDConfigErrorTTL = 30 * time.Second
+
+type openIDConfigError struct {
+	err   error
+	until time.Time
+}
+
+// OpenIDConfigCache shares successful discovery documents by exact issuer URL
+// and remembers failed discoveries for a short time.
 // Instances must be constructed with NewOpenIDConfigCache.
 type OpenIDConfigCache struct {
-	mu      sync.RWMutex
-	configs map[string]*openIDConfig
+	mu       sync.RWMutex
+	configs  map[string]*openIDConfig
+	errors   map[string]openIDConfigError
+	errorTTL time.Duration
 
 	closeOnce sync.Once
 	quit      chan struct{}
@@ -25,9 +38,11 @@ type OpenIDConfigCache struct {
 // whole-map cleaner. The owner must Close it after its users and routes tear down.
 func NewOpenIDConfigCache() *OpenIDConfigCache {
 	c := &OpenIDConfigCache{
-		configs: make(map[string]*openIDConfig),
-		quit:    make(chan struct{}),
-		done:    make(chan struct{}),
+		configs:  make(map[string]*openIDConfig),
+		errors:   make(map[string]openIDConfigError),
+		errorTTL: defaultOpenIDConfigErrorTTL,
+		quit:     make(chan struct{}),
+		done:     make(chan struct{}),
 	}
 	go c.clean()
 	return c
@@ -44,9 +59,13 @@ func getOpenIDConfig(issuerURL string, options TokenintrospectionOptions) (*open
 func (c *OpenIDConfigCache) get(issuerURL string, options TokenintrospectionOptions) (*openIDConfig, error) {
 	c.mu.RLock()
 	cfg, ok := c.configs[issuerURL]
+	failure, failed := c.errors[issuerURL]
 	c.mu.RUnlock()
 	if ok {
 		return cfg, nil
+	}
+	if failed && time.Now().Before(failure.until) {
+		return nil, failure.err
 	}
 	return c.load(issuerURL, options)
 }
@@ -57,10 +76,17 @@ func (c *OpenIDConfigCache) load(issuerURL string, options TokenintrospectionOpt
 	if cfg, ok := c.configs[issuerURL]; ok {
 		return cfg, nil
 	}
+	if failure, ok := c.errors[issuerURL]; ok && time.Now().Before(failure.until) {
+		return nil, failure.err
+	}
 	cfg, err := fetchOpenIDConfig(issuerURL, options)
 	if err != nil {
+		if c.errorTTL > 0 {
+			c.errors[issuerURL] = openIDConfigError{err: err, until: time.Now().Add(c.errorTTL)}
+		}
 		return nil, err
 	}
+	delete(c.errors, issuerURL)
 	c.configs[issuerURL] = cfg
 	return cfg, nil
 }
@@ -94,6 +120,7 @@ func (c *OpenIDConfigCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.configs = make(map[string]*openIDConfig)
+	c.errors = make(map[string]openIDConfigError)
 }
 
 // Close stops the hourly cleaner and waits for it to exit. It is idempotent and
