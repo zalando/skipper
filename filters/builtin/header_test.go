@@ -191,6 +191,12 @@ func TestHeader(t *testing.T) {
 			valid:          true,
 			requestHeader:  http.Header{"X-Test-Name": []string{"value0", "value1"}},
 			expectedHeader: http.Header{"X-Test-Request-Name": []string{"value0"}},
+		}, {
+			msg:            "drop request header with regex match after an empty value",
+			args:           []any{"X-Test-Name", "^value1$"},
+			valid:          true,
+			requestHeader:  http.Header{"X-Test-Name": []string{"", "value1"}},
+			expectedHeader: http.Header{"X-Test-Request-Name": []string{""}},
 		}},
 		"setResponseHeader": {{
 			msg:            "set response header when none",
@@ -296,6 +302,12 @@ func TestHeader(t *testing.T) {
 			valid:          true,
 			responseHeader: http.Header{"X-Test-Name": []string{"value0", "value1"}},
 			expectedHeader: http.Header{"X-Test-Name": []string{"value0"}},
+		}, {
+			msg:            "drop response header with regex match after an empty value",
+			args:           []any{"X-Test-Name", "^value1$"},
+			valid:          true,
+			responseHeader: http.Header{"X-Test-Name": []string{"", "value1"}},
+			expectedHeader: http.Header{"X-Test-Name": []string{""}},
 		}},
 		"setContextRequestHeader": {{
 			msg:            "set request header from context",
@@ -608,6 +620,12 @@ func TestDropHeaderRegexpRequest(t *testing.T) {
 		filterArgValue: "^value1$",
 		headerInput:    http.Header{"X-Test-Name": []string{"value0", "value1"}},
 		expected:       http.Header{"X-Test-Name": []string{"value0"}},
+	}, {
+		msg:            "empty first value",
+		filterArgKey:   "X-Test-Name",
+		filterArgValue: "^value1$",
+		headerInput:    http.Header{"X-Test-Name": []string{"", "value1"}},
+		expected:       http.Header{"X-Test-Name": []string{""}},
 	}} {
 		t.Run(ti.msg, func(t *testing.T) {
 			f, err := NewDropRequestHeaderValueRegexp().CreateFilter([]any{ti.filterArgKey, ti.filterArgValue})
@@ -644,6 +662,12 @@ func TestDropHeaderRegexpResponse(t *testing.T) {
 		filterArgValue: "^value1$",
 		headerInput:    http.Header{"X-Test-Name": []string{"value0", "value1"}},
 		expected:       http.Header{"X-Test-Name": []string{"value0"}},
+	}, {
+		msg:            "empty first value",
+		filterArgKey:   "X-Test-Name",
+		filterArgValue: "^value1$",
+		headerInput:    http.Header{"X-Test-Name": []string{"", "value1"}},
+		expected:       http.Header{"X-Test-Name": []string{""}},
 	}} {
 		t.Run(ti.msg, func(t *testing.T) {
 			f, err := NewDropResponseHeaderValueRegexp().CreateFilter([]any{ti.filterArgKey, ti.filterArgValue})
