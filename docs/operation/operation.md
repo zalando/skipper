@@ -549,14 +549,12 @@ environment variable:
 The metric names do not change. Size histograms are exported with explicit
 buckets only.
 
-Exponential histograms use the defaults of the OTel specification: at most
-160 buckets and a maximum scale of 20. Histograms start at the highest
-resolution and are downscaled automatically until the observed values fit
-into 160 buckets. For latencies from 1ms to 10s this ends at scale 3, which
-matches Prometheus native histograms with bucket factor 1.1. Narrower value
-ranges keep a higher resolution. The OTel environment variables do not
-specify settings for the bucket count or scale, so Skipper does not provide
-them either.
+Exponential histograms use the defaults of the OTel specification (at most
+160 buckets, maximum scale 20). They record values of any magnitude in the
+entire float range; the resolution adapts to the observed value spread. As
+long as the largest and smallest value of a series differ by less than a
+factor of 10^6, for example 60µs to 60s, the relative error is at most
+about 4%.
 
 Histograms with different scales, for example from instances with different
 latency ranges, can be merged by downscaling.
