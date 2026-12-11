@@ -101,6 +101,14 @@ type OidcOptions struct {
 	OidcClientSecret       string
 	SecretsReader          secrets.SecretsReader
 
+	// DiscoveryTimeout is the timeout for fetching the provider's OpenID
+	// discovery document through OpenIDConfigCache. Defaults to 3s.
+	DiscoveryTimeout time.Duration
+
+	// OpenIDConfigCache optionally shares discovery documents among filter specs.
+	// A nil cache disables caching.
+	OpenIDConfigCache *OpenIDConfigCache
+
 	// OpenTracingClientTraceByTag instead of events use span Tags
 	// to measure client connection pool actions
 	OpenTracingClientTraceByTag bool
@@ -212,6 +220,35 @@ func NewOAuthOidcAllClaims(secretsFile string, secretsRegistry secrets.Encrypter
 	return NewOAuthOidcAllClaimsWithOptions(secretsFile, secretsRegistry, OidcOptions{})
 }
 
+func (s *tokenOidcSpec) newProvider(ctx context.Context, issuerURL string) (*oidc.Provider, error) {
+	if s.options.OpenIDConfigCache == nil {
+		return oidc.NewProvider(ctx, issuerURL)
+	}
+
+	cfg, err := s.options.OpenIDConfigCache.get(issuerURL, TokenintrospectionOptions{
+		Timeout:                     s.options.DiscoveryTimeout,
+		MaxIdleConns:                s.options.MaxIdleConns,
+		Tracer:                      s.options.Tracer,
+		OpenTracingClientTraceByTag: s.options.OpenTracingClientTraceByTag,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Issuer != issuerURL {
+		return nil, fmt.Errorf("issuer did not match the issuer returned by provider, expected %q got %q", issuerURL, cfg.Issuer)
+	}
+
+	pc := oidc.ProviderConfig{
+		IssuerURL:   cfg.Issuer,
+		AuthURL:     cfg.AuthorizationEndpoint,
+		TokenURL:    cfg.TokenEndpoint,
+		UserInfoURL: cfg.UserinfoEndpoint,
+		JWKSURL:     cfg.JwksURI,
+		Algorithms:  cfg.IDTokenSigningAlgValuesSupported,
+	}
+	return pc.NewProvider(ctx), nil
+}
+
 // CreateFilter creates an OpenID Connect authorization filter.
 //
 // first arg: a provider, for example "https://accounts.google.com",
@@ -236,7 +273,7 @@ func (s *tokenOidcSpec) CreateFilter(args []any) (filters.Filter, error) {
 		return nil, filters.ErrInvalidFilterParameters
 	}
 
-	provider, err := oidc.NewProvider(context.Background(), issuerURL.String())
+	provider, err := s.newProvider(context.Background(), issuerURL.String())
 	if err != nil {
 		log.Errorf("Failed to create new provider %s: %v.", issuerURL, err)
 		return nil, filters.ErrInvalidFilterParameters

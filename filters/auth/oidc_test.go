@@ -1780,6 +1780,11 @@ func Test_tokenOidcFilter_getMaxAge(t *testing.T) {
 // the OIDC CSRF and normal-flow tests.
 func setupOIDCProxy(t *testing.T) (proxy *proxytest.TestProxy, oidcServer *httptest.Server, backend *httptest.Server, cleanup func()) {
 	t.Helper()
+	return setupOIDCProxyWithOptions(t, OidcOptions{})
+}
+
+func setupOIDCProxyWithOptions(t *testing.T, options OidcOptions) (proxy *proxytest.TestProxy, oidcServer *httptest.Server, backend *httptest.Server, cleanup func()) {
+	t.Helper()
 
 	backend = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -1793,7 +1798,7 @@ func setupOIDCProxy(t *testing.T) (proxy *proxytest.TestProxy, oidcServer *httpt
 	secretsFile := fd.Name()
 
 	fr := make(filters.Registry)
-	fr.Register(NewOAuthOidcAnyClaimsWithOptions(secretsFile, secrettest.NewTestRegistry(), OidcOptions{}))
+	fr.Register(NewOAuthOidcAnyClaimsWithOptions(secretsFile, secrettest.NewTestRegistry(), options))
 
 	dc := testdataclient.New(nil)
 
@@ -1842,7 +1847,18 @@ func setupOIDCProxy(t *testing.T) (proxy *proxytest.TestProxy, oidcServer *httpt
 // TestOIDCNormalFlow verifies that a browser completing the full OIDC authorization
 // code flow receives a session cookie and can access the protected resource.
 func TestOIDCNormalFlow(t *testing.T) {
-	proxy, _, _, cleanup := setupOIDCProxy(t)
+	t.Run("without discovery cache", func(t *testing.T) {
+		testOIDCNormalFlow(t, OidcOptions{})
+	})
+	t.Run("with discovery cache", func(t *testing.T) {
+		cache := NewOpenIDConfigCache()
+		defer cache.Close()
+		testOIDCNormalFlow(t, OidcOptions{OpenIDConfigCache: cache})
+	})
+}
+
+func testOIDCNormalFlow(t *testing.T, options OidcOptions) {
+	proxy, _, _, cleanup := setupOIDCProxyWithOptions(t, options)
 	defer cleanup()
 
 	// Use a client that does NOT auto-follow redirects so we can manually drive

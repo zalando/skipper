@@ -2223,6 +2223,10 @@ Skipper arguments:
 
 To enable OpenID Connect filters use `-oidc-secrets-file` command line flag.
 
+The `oauthOidc*` filters share successful OpenID discovery documents through the
+same cache as [jwtValidation](#jwtvalidation) and the token introspection
+filters (see [Tokenintrospection](#tokenintrospection)).
+
 #### oauthOidcUserInfo
 
 ```
@@ -2268,6 +2272,7 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
 
 #### oauthOidcAnyClaims
 
@@ -2298,6 +2303,7 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
 
 #### oauthOidcAnyClaimsDropRegexp
 
@@ -2373,6 +2379,7 @@ Skipper arguments:
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
+| `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
 
 #### oidcClaimsQuery
 

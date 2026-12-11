@@ -130,6 +130,7 @@ func defaultConfig(with func(*Config)) *Config {
 		OAuthTokenExchangeTimeout:               2 * time.Second,
 		WebhookTimeout:                          2 * time.Second,
 		OidcDistributedClaimsTimeout:            2 * time.Second,
+		OidcDiscoveryTimeout:                    3 * time.Second,
 		OIDCCookieValidity:                      time.Hour,
 		OIDCCookieRemoveSubdomains:              1,
 		CredentialPaths:                         commaListFlag(),
