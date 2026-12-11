@@ -296,10 +296,6 @@ func applyBackend(ctx *routeGroupContext, backend *definitions.SkipperBackend, r
 		if backend.Algorithm != loadbalancer.None {
 			r.LBAlgorithm = backend.Algorithm.String()
 		}
-	case eskip.ForwardBackend:
-		r.Backend = ctx.forwardBackendURL
-		r.BackendType = eskip.NetworkBackend
-		r.Filters = []*eskip.Filter{}
 	}
 
 	if ctx.backendNameTracingTag {
