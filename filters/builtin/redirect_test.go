@@ -11,7 +11,9 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/logging/loggingtest"
+	snet "github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/proxy"
+	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
 )
@@ -253,6 +255,151 @@ func TestRedirectLower(t *testing.T) {
 
 				if w.Header().Get("Location") != ti.checkLocation {
 					t.Error("invalid location", w.Header().Get("Location"))
+				}
+			})
+		}
+	}
+}
+
+// TestRedirectQueryAndNormalizePath covers the query string examples in the
+// redirectTo docs and checks how the -normalize-path option changes the
+// Location header. Every case runs with path normalization enabled and
+// disabled.
+func TestRedirectQueryAndNormalizePath(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		filters    string
+		requestURI string
+		// wantNormalized is the Location with path normalization enabled,
+		// wantRaw the Location with it disabled. An empty wantRaw means the
+		// same as wantNormalized.
+		wantNormalized string
+		wantRaw        string
+	}{
+		// Query string handling. The location has its own path, so the
+		// request path does not matter here.
+		{
+			name:           "incoming query is kept by default",
+			filters:        `redirectTo(301, "https://example.com/new-path")`,
+			requestURI:     "/old/path?incoming=true",
+			wantNormalized: "https://example.com/new-path?incoming=true",
+		},
+		{
+			name:           "stripQuery drops the incoming query",
+			filters:        `stripQuery() -> redirectTo(301, "https://example.com/new-path")`,
+			requestURI:     "/old/path?incoming=true",
+			wantNormalized: "https://example.com/new-path",
+		},
+		{
+			name:           "query in the location replaces the incoming query",
+			filters:        `redirectTo(301, "https://example.com/new-path?filter=true")`,
+			requestURI:     "/old/path?incoming=true",
+			wantNormalized: "https://example.com/new-path?filter=true",
+		},
+		{
+			name:           "setQuery adds a parameter to the incoming query",
+			filters:        `setQuery("filter", "true") -> redirectTo(301, "https://example.com/new-path")`,
+			requestURI:     "/old/path?incoming=true",
+			wantNormalized: "https://example.com/new-path?filter=true&incoming=true",
+		},
+		{
+			name:           "dropQuery removes one parameter of the incoming query",
+			filters:        `dropQuery("drop") -> redirectTo(301, "https://example.com/new-path")`,
+			requestURI:     "/old/path?incoming=true&drop=me",
+			wantNormalized: "https://example.com/new-path?incoming=true",
+		},
+		{
+			name:           "location path is used for an unnormalized request path",
+			filters:        `redirectTo(301, "https://example.com/new-path")`,
+			requestURI:     "/xyz/..;foo=bar/abc?q=1",
+			wantNormalized: "https://example.com/new-path?q=1",
+		},
+		// The location has no path, so the request path is copied into it
+		// and path normalization changes the result.
+		{
+			name:           "dotdot segment with parameter",
+			filters:        `redirectTo(301, "https://example.com")`,
+			requestURI:     "/xyz/..;foo=bar/abc?q=1",
+			wantNormalized: "https://example.com/abc?q=1",
+			wantRaw:        "https://example.com/xyz/..;foo=bar/abc?q=1",
+		},
+		{
+			name:           "dot segment with empty parameter",
+			filters:        `redirectTo(301, "https://example.com")`,
+			requestURI:     "/a/.;/b",
+			wantNormalized: "https://example.com/a/b",
+			wantRaw:        "https://example.com/a/.;/b",
+		},
+		{
+			name:           "double slash",
+			filters:        `redirectTo(301, "https://example.com")`,
+			requestURI:     "/a//b",
+			wantNormalized: "https://example.com/a/b",
+			wantRaw:        "https://example.com/a//b",
+		},
+		{
+			name:           "trailing dot segment",
+			filters:        `redirectTo(301, "https://example.com")`,
+			requestURI:     "/a/b/.",
+			wantNormalized: "https://example.com/a/b/",
+			wantRaw:        "https://example.com/a/b/.",
+		},
+		{
+			name:           "redirectToLower with dotdot segment",
+			filters:        `redirectToLower(301, "https://example.com")`,
+			requestURI:     "/XYZ/..;Foo=Bar/ABC?Q=1",
+			wantNormalized: "https://example.com/abc?Q=1",
+			wantRaw:        "https://example.com/xyz/..;foo=bar/abc?Q=1",
+		},
+	} {
+		for _, normalizePath := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/normalizePath=%t", tt.name, normalizePath), func(t *testing.T) {
+				want := tt.wantNormalized
+				if !normalizePath && tt.wantRaw != "" {
+					want = tt.wantRaw
+				}
+
+				tl := loggingtest.New()
+				defer tl.Close()
+
+				cfg := proxytest.Config{
+					RoutingOptions: routing.Options{
+						FilterRegistry: MakeRegistry(),
+					},
+					ProxyParams: proxy.Params{
+						CloseIdleConnsPeriod: -time.Second,
+					},
+					Routes: eskip.MustParse(fmt.Sprintf(`r: * -> %s -> <shunt>`, tt.filters)),
+				}
+				if normalizePath {
+					cfg.CustomHttpHandlerWrap = func(handler http.Handler) http.Handler {
+						return &snet.PathPatch{
+							Enabled: true,
+							Log:     tl,
+							Handler: handler,
+						}
+					}
+				}
+
+				p := cfg.Create()
+				defer p.Close()
+
+				req, err := http.NewRequest(http.MethodGet, p.URL+tt.requestURI, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				rsp, err := p.Client().Transport.RoundTrip(req)
+				if err != nil {
+					t.Fatalf("Failed to get response: %v", err)
+				}
+				defer rsp.Body.Close()
+
+				if rsp.StatusCode != http.StatusMovedPermanently {
+					t.Fatalf("StatusCode = %d, want %d", rsp.StatusCode, http.StatusMovedPermanently)
+				}
+				if got := rsp.Header.Get("Location"); got != want {
+					t.Errorf("Location = %q, want %q", got, want)
 				}
 			})
 		}
