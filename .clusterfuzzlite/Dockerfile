@@ -1,4 +1,4 @@
-FROM gcr.io/oss-fuzz-base/base-builder-go@sha256:1dbadefbb28c6bfd796c64d9c2115977deb8f19494533cc5a3b724c3441df23d
+FROM gcr.io/oss-fuzz-base/base-builder-go@sha256:bfce035044bd29dc550fd2a35dce722f6db806404e317bb395799f2ec67a04ed
 
 COPY . $SRC/skipper
 COPY ./.clusterfuzzlite/build.sh $SRC/
