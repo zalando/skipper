@@ -1123,6 +1123,9 @@ type Options struct {
 	// OIDCDistributedClaimsTimeout sets timeout duration while calling Distributed Claims endpoint.
 	OIDCDistributedClaimsTimeout time.Duration
 
+	// OIDCDiscoveryTimeout sets timeout duration while fetching the OpenID discovery document of the oauthOidc* filters.
+	OIDCDiscoveryTimeout time.Duration
+
 	// OIDCCookieRemoveSubdomains sets the number of subdomains to remove from
 	// the callback request hostname to obtain token cookie domain.
 	OIDCCookieRemoveSubdomains int
@@ -2295,12 +2298,14 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 			CookieRemoveSubdomains:      &o.OIDCCookieRemoveSubdomains,
 			CookieValidity:              o.OIDCCookieValidity,
 			Timeout:                     o.OIDCDistributedClaimsTimeout,
+			DiscoveryTimeout:            o.OIDCDiscoveryTimeout,
 			MaxIdleConns:                o.IdleConnectionsPerHost,
 			Tracer:                      tracer,
 			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
 			OidcClientId:                oidcClientId,
 			OidcClientSecret:            oidcClientSecret,
 			SecretsReader:               sp,
+			OpenIDConfigCache:           openIDConfigCache,
 		}
 
 		o.CustomFilters = append(o.CustomFilters,

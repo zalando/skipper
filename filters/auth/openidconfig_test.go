@@ -155,6 +155,7 @@ func TestOpenIDConfigCacheFailures(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newTestOpenIDConfigCache(t)
+			c.errorTTL = 0
 			var requests atomic.Int32
 			var recovered atomic.Bool
 			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +192,7 @@ func TestOpenIDConfigCacheFailures(t *testing.T) {
 	t.Run("invalid URL", func(t *testing.T) {
 		c := newTestOpenIDConfigCache(t)
 		if _, err := c.get("://invalid", TokenintrospectionOptions{}); err == nil || len(c.configs) != 0 {
-			t.Fatal("invalid URL must fail without caching")
+			t.Fatal("invalid URL must fail")
 		}
 	})
 }
@@ -459,4 +460,75 @@ func TestOpenIDConfigCacheCleaner(t *testing.T) {
 		}
 		second.Close()
 	})
+}
+
+func TestOpenIDConfigCacheErrorCaching(t *testing.T) {
+	c := newTestOpenIDConfigCache(t)
+	c.errorTTL = 200 * time.Millisecond
+
+	var requests atomic.Int32
+	var recovered atomic.Bool
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if recovered.Load() {
+			fmt.Fprint(w, `{"issuer":"recovered"}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer issuer.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"issuer":"other"}`)
+	}))
+	defer other.Close()
+
+	for range 100 {
+		if _, err := c.get(issuer.URL, TokenintrospectionOptions{}); err == nil {
+			t.Fatal("expected discovery error")
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("expected the failure to be cached, got %d requests", got)
+	}
+	if _, err := c.get(other.URL, TokenintrospectionOptions{}); err != nil {
+		t.Fatalf("failure of one issuer affected another: %v", err)
+	}
+
+	recovered.Store(true)
+	time.Sleep(2 * c.errorTTL)
+	cfg, err := c.get(issuer.URL, TokenintrospectionOptions{})
+	if err != nil || cfg.Issuer != "recovered" {
+		t.Fatalf("discovery did not recover after the error TTL: %v, %v", cfg, err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("expected one retry after the error TTL, got %d requests", got)
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.errors) != 0 {
+		t.Fatal("cached failure remained after successful discovery")
+	}
+}
+
+func TestOpenIDConfigCacheClearDropsErrors(t *testing.T) {
+	c := newTestOpenIDConfigCache(t)
+	var requests atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer issuer.Close()
+
+	for range 2 {
+		if _, err := c.get(issuer.URL, TokenintrospectionOptions{}); err == nil {
+			t.Fatal("expected discovery error")
+		}
+	}
+	c.clear()
+	if _, err := c.get(issuer.URL, TokenintrospectionOptions{}); err == nil {
+		t.Fatal("expected discovery error")
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("expected a new request after clear, got %d", got)
+	}
 }
