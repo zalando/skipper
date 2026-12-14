@@ -727,28 +727,33 @@ func (f *tokenOidcFilter) doDownstreamRedirect(ctx filters.FilterContext, oidcSt
 	ctx.Serve(r)
 }
 
-func (f *tokenOidcFilter) validateCookie(cookie *http.Cookie) ([]byte, bool) {
+func (f *tokenOidcFilter) validateCookie(cookie *http.Cookie) (*tokenContainer, error) {
 	if cookie == nil {
-		log.Debugf("Cookie is nil")
-		return nil, false
+		return nil, errors.New("cookie is nil")
 	}
 	log.Debugf("validate cookie name: %s", f.cookiename)
 	decodedCookie, err := base64.StdEncoding.DecodeString(cookie.Value)
 	if err != nil {
-		log.Debugf("Base64 decoding the cookie failed: %v", err)
-		return nil, false
+		return nil, fmt.Errorf("base64 decoding the cookie failed: %w", err)
 	}
 	decryptedCookie, err := f.encrypter.Decrypt(decodedCookie)
 	if err != nil {
-		log.Debugf("Decrypting the cookie failed: %v", err)
-		return nil, false
+		return nil, fmt.Errorf("decrypting the cookie failed: %w", err)
 	}
 	decompressedCookie, err := f.compressor.decompress(decryptedCookie)
 	if err != nil {
-		log.Error(err)
-		return nil, false
+		return nil, fmt.Errorf("decompressing the cookie failed: %w", err)
 	}
-	return decompressedCookie, true
+	var container tokenContainer
+	if err := json.Unmarshal(decompressedCookie, &container); err != nil {
+		return nil, fmt.Errorf("deserializing the cookie failed: %w", err)
+	}
+	if exp, ok := container.Claims["exp"].(float64); ok {
+		if expiry := time.Unix(int64(exp), 0); !time.Now().Before(expiry) {
+			return nil, fmt.Errorf("session expired at %v", expiry)
+		}
+	}
+	return &container, nil
 }
 
 // callbackUnauthorized serves a 401 and deletes the CSRF helper cookies so they
@@ -886,9 +891,8 @@ func (f *tokenOidcFilter) getMaxAge(claimsMap map[string]any) time.Duration {
 
 func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 	var (
-		allowed   bool
-		cookies   []*http.Cookie
-		container tokenContainer
+		allowed bool
+		cookies []*http.Cookie
 	)
 	r := ctx.Request()
 
@@ -914,16 +918,16 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 	sessionCookie := mergerCookies(cookies)
 	log.Debugf("Request: Cookie merged, %d chunks, len: %d", len(cookies), len(sessionCookie.String()))
 
-	cookie, ok := f.validateCookie(sessionCookie)
-	log.Debugf("Request: Cookie Validation: %v", ok)
-	if !ok {
+	container, err := f.validateCookie(sessionCookie)
+	if err != nil {
+		log.Debugf("Request: Cookie validation failed: %v", err)
 		// 5. Authorization Server sends the End-User back to the Client with an Authorization Code.
 		if strings.Contains(r.URL.Path, f.redirectPath) {
 			f.callbackEndpoint(ctx)
 			return
 		}
 		// 1. Client prepares an Authentication Request containing the desired request parameters.
-		// clear existing, invalid cookies
+		// clear existing, invalid or expired cookies
 		var purgeCookies = make([]*http.Cookie, len(cookies))
 		for i, c := range cookies {
 			purgeCookies[i] = f.deleteOidcCookie(ctx, c.Name)
@@ -932,18 +936,6 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 		return
 	}
 
-	err := json.Unmarshal([]byte(cookie), &container)
-	if err != nil {
-		unauthorized(
-			ctx,
-			"",
-			invalidToken,
-			r.Host,
-			fmt.Sprintf("Failed to deserialize cookie: %v.", err),
-		)
-
-		return
-	}
 	// filter specific checks
 	switch f.typ {
 	case checkOIDCUserInfo:
@@ -965,11 +957,10 @@ func (f *tokenOidcFilter) Request(ctx filters.FilterContext) {
 	}
 
 	// saving token info for chained filter
-	ctx.StateBag()[oidcClaimsCacheKey] = container
+	ctx.StateBag()[oidcClaimsCacheKey] = *container
 
 	// adding upstream headers
-	err = setHeaders(f.upstreamHeaders, ctx, container)
-	if err != nil {
+	if err := setHeaders(f.upstreamHeaders, ctx, *container); err != nil {
 		ctx.Logger().Errorf("%v", err)
 		f.internalServerError(ctx)
 		return

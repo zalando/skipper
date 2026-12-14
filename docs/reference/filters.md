@@ -2223,6 +2223,8 @@ Skipper arguments:
 
 To enable OpenID Connect filters use `-oidc-secrets-file` command line flag.
 
+The filters keep the verified ID token claims in an encrypted session cookie. The session is valid until the `exp` claim of the ID token, or for `-oidc-cookie-validity` when the token has no `exp`. A request with an expired session cookie is redirected to the provider to log in again.
+
 #### oauthOidcUserInfo
 
 ```

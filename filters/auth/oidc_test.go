@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -1772,6 +1773,92 @@ func Test_tokenOidcFilter_getMaxAge(t *testing.T) {
 			got := f.getMaxAge(tt.args.claimsMap)
 			assert.True(t, got >= tt.want-time.Minute && got <= 2*tt.want,
 				fmt.Sprintf("maxAge has to be within [%s - 1m, %s]", tt.want, tt.want))
+		})
+	}
+}
+
+func TestOIDCSessionCookieExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		typ      roleCheckType
+		exp      any
+		path     string
+		expired  bool
+		callback bool
+	}{
+		{name: "any claims, valid", typ: checkOIDCAnyClaims, exp: float64(time.Now().Add(time.Hour).Unix())},
+		{name: "any claims, expired", typ: checkOIDCAnyClaims, exp: float64(time.Now().Add(-time.Minute).Unix()), expired: true},
+		{name: "all claims, expired", typ: checkOIDCAllClaims, exp: float64(time.Now().Add(-time.Minute).Unix()), expired: true},
+		{name: "any claims drop regexp, expired", typ: checkOIDCAnyClaimsDropRegexp, exp: float64(time.Now().Add(-time.Minute).Unix()), expired: true},
+		{name: "no exp claim", typ: checkOIDCAnyClaims},
+		{name: "expired on callback path", typ: checkOIDCAnyClaims, exp: float64(time.Now().Add(-time.Minute).Unix()), path: "/redirect", expired: true, callback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encrypter, err := secrettest.NewTestRegistry().GetEncrypter(5*time.Second, "key")
+			require.NoError(t, err)
+
+			f := &tokenOidcFilter{
+				typ:          tc.typ,
+				claims:       []string{"sub"},
+				redirectPath: "/redirect",
+				config: &oauth2.Config{
+					ClientID: "test",
+					Endpoint: google.Endpoint,
+				},
+				cookiename: "skipperOauthOidcTest",
+				encrypter:  encrypter,
+				compressor: newDeflatePoolCompressor(flate.BestCompression),
+			}
+
+			claims := map[string]any{"sub": testSub}
+			if tc.exp != nil {
+				claims["exp"] = tc.exp
+			}
+			data, err := json.Marshal(tokenContainer{
+				OAuth2Token: &oauth2.Token{AccessToken: validAccessToken},
+				Subject:     testSub,
+				Claims:      claims,
+			})
+			require.NoError(t, err)
+			compressed, err := f.compressor.compress(data)
+			require.NoError(t, err)
+			encrypted, err := f.encrypter.Encrypt(compressed)
+			require.NoError(t, err)
+
+			path := "/protected"
+			if tc.path != "" {
+				path = tc.path
+			}
+			req := httptest.NewRequest("GET", "https://www.example.org"+path, nil)
+			for _, c := range chunkCookie(&http.Cookie{Name: f.cookiename, Value: base64.StdEncoding.EncodeToString(encrypted)}) {
+				req.AddCookie(c)
+			}
+
+			ctx := &filtertest.Context{FRequest: req, FStateBag: map[string]any{}}
+			f.Request(ctx)
+
+			if !tc.expired {
+				assert.False(t, ctx.FServed, "expected request to pass to the backend")
+				assert.Contains(t, ctx.FStateBag, oidcClaimsCacheKey)
+				return
+			}
+
+			require.True(t, ctx.FServed, "expected request to be served")
+			assert.NotContains(t, ctx.FStateBag, oidcClaimsCacheKey)
+			if tc.callback {
+				assert.Equal(t, http.StatusUnauthorized, ctx.FResponse.StatusCode)
+				return
+			}
+			assert.Equal(t, http.StatusTemporaryRedirect, ctx.FResponse.StatusCode)
+			assert.True(t, strings.HasPrefix(ctx.FResponse.Header.Get("Location"), google.Endpoint.AuthURL), "expected redirect to the provider, got %q", ctx.FResponse.Header.Get("Location"))
+
+			purged := false
+			for _, c := range ctx.FResponse.Header.Values("Set-Cookie") {
+				if strings.HasPrefix(c, f.cookiename+"a=") && strings.Contains(c, "Max-Age=0") {
+					purged = true
+				}
+			}
+			assert.True(t, purged, "expected the expired session cookie to be purged")
 		})
 	}
 }
