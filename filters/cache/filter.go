@@ -1188,9 +1188,12 @@ func (f *cacheFilter) resolveSWR(statusCode int, directives cacheDirectives) tim
 // that keys passed to ShardedByteLRU are pre-hashed by the caller.
 // keyHeaders is an optional list of request header names whose values are folded
 // into the key, allowing per-header cache isolation (e.g. "Authorization").
+// The path is taken in its escaped form, the one the proxy forwards upstream:
+// URL.Path is percent-decoded, so keying on it would map distinct request
+// targets such as /a%2Fb and /a/b onto a single entry.
 func cacheKey(routeID string, r *http.Request, keyHeaders []string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\n%s://%s%s?%s", routeID, r.URL.Scheme, r.Host, r.URL.Path, r.URL.RawQuery)
+	fmt.Fprintf(h, "%s\n%s://%s%s?%s", routeID, r.URL.Scheme, r.Host, r.URL.EscapedPath(), r.URL.RawQuery)
 	for _, name := range keyHeaders {
 		fmt.Fprintf(h, "\n%s: %s", name, r.Header.Get(name))
 	}
