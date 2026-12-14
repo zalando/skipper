@@ -504,11 +504,55 @@ redirect2: * -> redirectTo(301) -> <shunt>;
 - Route redirect2 will do a `https` redirect with status code 301 for all
   incoming requests that match no other route
 
+Every part that the location leaves out is taken from the incoming request:
+the scheme (`https` if the request has none), the host, the path and the query.
+
+Query string:
+
+The query of the incoming request is kept, unless the location has a query of
+its own. In that case the location's query replaces the incoming one, the two
+are not merged. To change the query, use the [HTTP Query](#http-query) filters
+before `redirectTo`, because `redirectTo` builds the location from the request
+as it is at that point. For a request to `/old/path?incoming=true`:
+
+```
+// keep the incoming query (default)
+// Location: https://example.com/new-path?incoming=true
+* -> redirectTo(301, "https://example.com/new-path") -> <shunt>;
+
+// drop the incoming query
+// Location: https://example.com/new-path
+* -> stripQuery() -> redirectTo(301, "https://example.com/new-path") -> <shunt>;
+
+// replace the incoming query with a fixed one
+// Location: https://example.com/new-path?filter=true
+* -> redirectTo(301, "https://example.com/new-path?filter=true") -> <shunt>;
+
+// add or change one parameter and keep the rest
+// Location: https://example.com/new-path?filter=true&incoming=true
+* -> setQuery("filter", "true") -> redirectTo(301, "https://example.com/new-path") -> <shunt>;
+
+// remove one parameter and keep the rest
+// Location: https://example.com/new-path
+* -> dropQuery("incoming") -> redirectTo(301, "https://example.com/new-path") -> <shunt>;
+```
+
+Path normalization:
+
+When the location has no path, the request path is copied into the
+`Location` header. If skipper runs with `-normalize-path`, that is the
+normalized path, so a request to `/xyz/..;foo=bar/abc` with
+`redirectTo(301, "https://example.com")` redirects to
+`https://example.com/abc` instead of `https://example.com/xyz/..;foo=bar/abc`.
+A location with its own path is not affected.
+
 see also [redirect-handling](../tutorials/common-use-cases.md#redirect-handling)
 
 ### redirectToLower
 
 Same as [redirectTo](#redirectto), but replaces all strings to lowercase.
+The query string and path normalization notes of [redirectTo](#redirectto)
+apply in the same way.
 
 ## HTTP Query
 ### stripQuery
