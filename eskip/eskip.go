@@ -238,48 +238,61 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 		return routes
 	}
 
+	var nextRoutes []*Route
 	var loopRoutes []*Route
-	for i := range routes {
-		switch routes[i].BackendType {
-		case ForwardBackend:
-			flag := forwardLoopFlag(routes[i].Id, fb.target)
-
-			routes[i].Backend = fb.target
-			routes[i].BackendType = NetworkBackend
-			routes[i].Filters = []*Filter{
-				{
-					Name: "appendRequestHeader",
-					Args: []interface{}{"x-skipper-request-flags", flag},
-				},
-			}
-
-			loopRoute := routes[i].Copy()
-			loopRoute.Id += "_loop"
-			loopRoute.BackendType = ShuntBackend
-			loopRoute.Backend = ""
-			loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
-				Name: "HeaderRegexp",
-				Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
-			})
-			loopRoute.Filters = []*Filter{
-				{
-					Name: "setResponseHeader",
-					Args: []interface{}{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", routes[i].Id)},
-				},
-				{
-					Name: "status",
-					Args: []interface{}{465},
-				},
-				{
-					Name: "inlineContent",
-					Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", routes[i].Id)},
-				},
-			}
-			loopRoutes = append(loopRoutes, loopRoute)
+	for i, r := range routes {
+		if r.BackendType != ForwardBackend {
+			continue
 		}
+
+		if nextRoutes == nil {
+			nextRoutes = make([]*Route, len(routes))
+			copy(nextRoutes, routes)
+		}
+
+		flag := forwardLoopFlag(r.Id, fb.target)
+
+		fwdRoute := r.Copy()
+		fwdRoute.Backend = fb.target
+		fwdRoute.BackendType = NetworkBackend
+		fwdRoute.Filters = []*Filter{
+			{
+				Name: "appendRequestHeader",
+				Args: []interface{}{"x-skipper-request-flags", flag},
+			},
+		}
+		nextRoutes[i] = fwdRoute
+
+		loopRoute := r.Copy()
+		loopRoute.Id += "_loop"
+		loopRoute.BackendType = ShuntBackend
+		loopRoute.Backend = ""
+		loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
+			Name: "HeaderRegexp",
+			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
+		})
+		loopRoute.Filters = []*Filter{
+			{
+				Name: "setResponseHeader",
+				Args: []interface{}{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+			{
+				Name: "status",
+				Args: []interface{}{465},
+			},
+			{
+				Name: "inlineContent",
+				Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+		}
+		loopRoutes = append(loopRoutes, loopRoute)
 	}
 
-	return append(routes, loopRoutes...)
+	if nextRoutes == nil {
+		return routes
+	}
+
+	return append(nextRoutes, loopRoutes...)
 }
 
 var errMixedProtocols = errors.New("loadbalancer endpoints cannot have mixed protocols")

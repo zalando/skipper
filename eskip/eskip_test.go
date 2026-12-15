@@ -863,6 +863,22 @@ func TestForwardPreProcessor(t *testing.T) {
 		assert.NoError(t, err)
 		assert.True(t, EqLists(routes, parsed))
 	})
+
+	t.Run("does not mutate input routes", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> status(254) -> <forward>; r2: Path("/health") -> <shunt>;`)
+		orig := []*Route{routes[0].Copy(), routes[1].Copy()}
+
+		pp := ForwardPreProcessor(target)
+		first := pp.Do(routes)
+		assert.True(t, EqLists(orig, routes))
+
+		second := pp.Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.True(t, EqLists(first, second))
+		assert.Len(t, second, 3)
+		assert.Equal(t, "r1_loop", second[2].Id)
+	})
 }
 
 func BenchmarkParsePredicates(b *testing.B) {
