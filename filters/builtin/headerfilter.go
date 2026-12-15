@@ -315,8 +315,8 @@ func (f *headerFilter) Request(ctx filters.FilterContext) {
 	case dropRequestHeader:
 		header.Del(f.key)
 	case dropRequestHeaderValueRegexp:
-		if headerValue := header.Get(f.key); headerValue != "" {
-			header[f.key] = slices.DeleteFunc(header.Values(f.key), f.valueRegexp.MatchString)
+		if values := header.Values(f.key); len(values) > 0 {
+			header[f.key] = slices.DeleteFunc(values, f.valueRegexp.MatchString)
 		}
 	case setContextRequestHeader:
 		valueFromContext(ctx, f.key, f.value, true, header.Set)
@@ -348,8 +348,8 @@ func (f *headerFilter) Response(ctx filters.FilterContext) {
 	case dropResponseHeader:
 		header.Del(f.key)
 	case dropResponseHeaderValueRegexp:
-		if headerValue := header.Get(f.key); headerValue != "" {
-			header[f.key] = slices.DeleteFunc(header.Values(f.key), f.valueRegexp.MatchString)
+		if values := header.Values(f.key); len(values) > 0 {
+			header[f.key] = slices.DeleteFunc(values, f.valueRegexp.MatchString)
 		}
 	case setContextResponseHeader:
 		valueFromContext(ctx, f.key, f.value, false, header.Set)
