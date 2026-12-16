@@ -268,6 +268,60 @@ spec:
 	assert.Equal(t, "setResponseHeader", normal.Filters[1].Name)
 }
 
+func TestForwardBackendPreservesAnnotateFilters(t *testing.T) {
+	spec := `
+apiVersion: zalando.org/v1
+kind: RouteGroup
+metadata:
+  name: annotate-rg
+  namespace: default
+spec:
+  backends:
+  - name: fwd
+    type: forward
+  routes:
+  - pathSubtree: /fwd
+    filters:
+    - annotate("route-key", "route-val")
+    - status(254)
+    backends:
+    - backendName: fwd
+`
+	rs := startRouteSrvFromYAML(t, spec, skipper.Options{
+		ForwardBackendURL: "http://forward.example",
+		DefaultFilters: &eskip.DefaultFilters{
+			Prepend: []*eskip.Filter{
+				{Name: "annotate", Args: []any{"default-key", "default-val"}},
+				{Name: "setRequestHeader", Args: []any{"X-Drop", "drop"}},
+			},
+		},
+	})
+
+	w := getRoutes(rs)
+	wantHTTPCode(t, w, http.StatusOK)
+
+	got, err := eskip.Parse(w.Body.String())
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	fwd := routeByID(t, got, "kube_rg__default__annotate_rg__all__0_0")
+	assert.Equal(t, eskip.BackendType(eskip.NetworkBackend), fwd.BackendType)
+	assert.Equal(t, "http://forward.example", fwd.Backend)
+	require.Len(t, fwd.Filters, 3)
+	assert.Equal(t, &eskip.Filter{Name: "annotate", Args: []any{"default-key", "default-val"}}, fwd.Filters[0])
+	assert.Equal(t, &eskip.Filter{Name: "annotate", Args: []any{"route-key", "route-val"}}, fwd.Filters[1])
+	assert.Equal(t, "appendRequestHeader", fwd.Filters[2].Name)
+
+	loop := routeByID(t, got, "kube_rg__default__annotate_rg__all__0_0_loop")
+	assert.Equal(t, eskip.BackendType(eskip.ShuntBackend), loop.BackendType)
+	require.Len(t, loop.Filters, 5)
+	assert.Equal(t, &eskip.Filter{Name: "annotate", Args: []any{"default-key", "default-val"}}, loop.Filters[0])
+	assert.Equal(t, &eskip.Filter{Name: "annotate", Args: []any{"route-key", "route-val"}}, loop.Filters[1])
+	assert.Equal(t, "setResponseHeader", loop.Filters[2].Name)
+	assert.Equal(t, "status", loop.Filters[3].Name)
+	assert.Equal(t, "inlineContent", loop.Filters[4].Name)
+}
+
 func TestForwardBackendWithCloneRoute(t *testing.T) {
 	spec := `
 apiVersion: zalando.org/v1

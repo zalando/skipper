@@ -907,6 +907,33 @@ func TestForwardPreProcessor(t *testing.T) {
 			assert.NotEqual(t, "TrafficSegment", p.Name)
 		}
 	})
+
+	t.Run("preserves annotate filters in forward and loop routes", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> annotate("k1", "v1") -> status(254) -> annotate("k2", "v2") -> setRequestHeader("X-Drop", "1") -> <forward>;`)
+		orig := []*Route{routes[0].Copy()}
+
+		got := ForwardPreProcessor(target).Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.Len(t, got, 2)
+
+		flag := forwardLoopFlag("r1", target)
+		assert.Equal(t, "r1", got[0].Id)
+		assert.Equal(t, []*Filter{
+			{Name: "annotate", Args: []interface{}{"k1", "v1"}},
+			{Name: "annotate", Args: []interface{}{"k2", "v2"}},
+			{Name: "appendRequestHeader", Args: []interface{}{"x-skipper-request-flags", flag}},
+		}, got[0].Filters)
+
+		assert.Equal(t, "r1_loop", got[1].Id)
+		assert.Equal(t, []*Filter{
+			{Name: "annotate", Args: []interface{}{"k1", "v1"}},
+			{Name: "annotate", Args: []interface{}{"k2", "v2"}},
+			{Name: "setResponseHeader", Args: []interface{}{"x-skipper-response-flags", `routing-loop-detected in route "r1"`}},
+			{Name: "status", Args: []interface{}{465}},
+			{Name: "inlineContent", Args: []interface{}{`routing-loop-detected in route "r1"`}},
+		}, got[1].Filters)
+	})
 }
 
 func BenchmarkParsePredicates(b *testing.B) {

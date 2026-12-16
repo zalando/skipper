@@ -233,6 +233,16 @@ func forwardLoopFlag(routeID, target string) string {
 	return fmt.Sprintf("%s:%x", routeID, sum[:8])
 }
 
+func preserveAnnotateFilters(filters []*Filter) []*Filter {
+	var preserved []*Filter
+	for _, f := range filters {
+		if f.Name == "annotate" {
+			preserved = append(preserved, f)
+		}
+	}
+	return preserved
+}
+
 func (fb *fwdBackend) Do(routes []*Route) []*Route {
 	if fb.target == "" {
 		return routes
@@ -255,12 +265,10 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 		fwdRoute := r.Copy()
 		fwdRoute.Backend = fb.target
 		fwdRoute.BackendType = NetworkBackend
-		fwdRoute.Filters = []*Filter{
-			{
-				Name: "appendRequestHeader",
-				Args: []interface{}{"x-skipper-request-flags", flag},
-			},
-		}
+		fwdRoute.Filters = append(preserveAnnotateFilters(fwdRoute.Filters), &Filter{
+			Name: "appendRequestHeader",
+			Args: []interface{}{"x-skipper-request-flags", flag},
+		})
 		nextRoutes[i] = fwdRoute
 
 		loopRoute := r.Copy()
@@ -277,20 +285,20 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 			Name: "HeaderRegexp",
 			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
 		})
-		loopRoute.Filters = []*Filter{
-			{
+		loopRoute.Filters = append(preserveAnnotateFilters(loopRoute.Filters),
+			&Filter{
 				Name: "setResponseHeader",
 				Args: []interface{}{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
 			},
-			{
+			&Filter{
 				Name: "status",
 				Args: []interface{}{465},
 			},
-			{
+			&Filter{
 				Name: "inlineContent",
 				Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
 			},
-		}
+		)
 		loopRoutes = append(loopRoutes, loopRoute)
 	}
 
