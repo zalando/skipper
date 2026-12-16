@@ -17,6 +17,7 @@ func TestRequest(t *testing.T) {
 	for _, ti := range []struct {
 		msg      string
 		tok      string
+		inbound  string
 		expected string
 		input    []any
 	}{
@@ -75,6 +76,34 @@ func TestRequest(t *testing.T) {
 			input:    []any{"azp"},
 		},
 		{
+			msg:      "client supplied audit header without a token is dropped",
+			tok:      "",
+			inbound:  "spoofed-admin",
+			expected: "",
+			input:    []any{},
+		},
+		{
+			msg:      "client supplied audit header with a wrong token is dropped",
+			tok:      "foo.bar.baz",
+			inbound:  "spoofed-admin",
+			expected: "",
+			input:    []any{},
+		},
+		{
+			msg:      "client supplied audit header is replaced by the token sub",
+			tok:      "eyJraWQiOiJwbGF0Zm9ybS1pYW0tdmNlaHloajYiLCJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJjNGRkZmU5ZC1hMGQzLTRhZmItYmYyNi0yNGI5NTg4NzMxYTAiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3JlYWxtIjoidXNlcnMiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3Rva2VuIjoiQmVhcmVyIiwiaHR0cHM6Ly9pZGVudGl0eS56YWxhbmRvLmNvbS9tYW5hZ2VkLWlkIjoic3N6dWVjcyIsImF6cCI6Inp0b2tlbiIsImh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20vYnAiOiI4MTBkMWQwMC00MzEyLTQzZTUtYmQzMS1kODM3M2ZkZDI0YzciLCJhdXRoX3RpbWUiOjE1MjMyNTk0NjgsImlzcyI6Imh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20iLCJleHAiOjE1MjUwMjQyODUsImlhdCI6MTUyNTAyMDY3NX0.uxHcC7DJrkP-_G81Jmiba5liVP0LJOmkpal4wsUr7CmtMlE23P1bptIMxnJLv5EMSN1NFn-BJe9hcEB2A3LarA",
+			inbound:  "spoofed-admin",
+			expected: "c4ddfe9d-a0d3-4afb-bf26-24b9588731a0",
+			input:    []any{},
+		},
+		{
+			msg:      "client supplied audit header with a missing claim is dropped",
+			tok:      "eyJraWQiOiJwbGF0Zm9ybS1pYW0tdmNlaHloajYiLCJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJjNGRkZmU5ZC1hMGQzLTRhZmItYmYyNi0yNGI5NTg4NzMxYTAiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3JlYWxtIjoidXNlcnMiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3Rva2VuIjoiQmVhcmVyIiwiaHR0cHM6Ly9pZGVudGl0eS56YWxhbmRvLmNvbS9tYW5hZ2VkLWlkIjoic3N6dWVjcyIsImF6cCI6Inp0b2tlbiIsImh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20vYnAiOiI4MTBkMWQwMC00MzEyLTQzZTUtYmQzMS1kODM3M2ZkZDI0YzciLCJhdXRoX3RpbWUiOjE1MjMyNTk0NjgsImlzcyI6Imh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20iLCJleHAiOjE1MjUwMjQyODUsImlhdCI6MTUyNTAyMDY3NX0.uxHcC7DJrkP-_G81Jmiba5liVP0LJOmkpal4wsUr7CmtMlE23P1bptIMxnJLv5EMSN1NFn-BJe9hcEB2A3LarA",
+			inbound:  "spoofed admin",
+			expected: "",
+			input:    []any{"blahBlah"},
+		},
+		{
 			msg:      "request with invalid key passed as filter input",
 			tok:      "eyJraWQiOiJwbGF0Zm9ybS1pYW0tdmNlaHloajYiLCJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJjNGRkZmU5ZC1hMGQzLTRhZmItYmYyNi0yNGI5NTg4NzMxYTAiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3JlYWxtIjoidXNlcnMiLCJodHRwczovL2lkZW50aXR5LnphbGFuZG8uY29tL3Rva2VuIjoiQmVhcmVyIiwiaHR0cHM6Ly9pZGVudGl0eS56YWxhbmRvLmNvbS9tYW5hZ2VkLWlkIjoic3N6dWVjcyIsImF6cCI6Inp0b2tlbiIsImh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20vYnAiOiI4MTBkMWQwMC00MzEyLTQzZTUtYmQzMS1kODM3M2ZkZDI0YzciLCJhdXRoX3RpbWUiOjE1MjMyNTk0NjgsImlzcyI6Imh0dHBzOi8vaWRlbnRpdHkuemFsYW5kby5jb20iLCJleHAiOjE1MjUwMjQyODUsImlhdCI6MTUyNTAyMDY3NX0.uxHcC7DJrkP-_G81Jmiba5liVP0LJOmkpal4wsUr7CmtMlE23P1bptIMxnJLv5EMSN1NFn-BJe9hcEB2A3LarA",
 			expected: "",
@@ -101,6 +130,9 @@ func TestRequest(t *testing.T) {
 				FRequest:  req,
 			}
 			ctx.FRequest.Header.Add(authHeaderName, authHeaderPrefix+ti.tok)
+			if ti.inbound != "" {
+				ctx.FRequest.Header.Add(UnverifiedAuditHeader, ti.inbound)
+			}
 
 			fltr.Request(ctx)
 
@@ -108,6 +140,10 @@ func TestRequest(t *testing.T) {
 			if s != ti.expected {
 				t.Errorf("Unexpected result: '%s' != '%s'", s, ti.expected)
 				return
+			}
+
+			if values := ctx.Request().Header.Values(UnverifiedAuditHeader); len(values) > 1 {
+				t.Errorf("Unexpected audit header values: %q", values)
 			}
 		})
 	}
