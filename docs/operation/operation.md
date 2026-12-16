@@ -1369,12 +1369,28 @@ resourceAttributes:
 propagators: [tracecontext, ottrace, b3multi, baggage]
 sampler: parentbased_always_on
 batchSpanProcessor:
+  workers: 1
   scheduleDelay: 5s
   exportTimeout: 30s
   maxQueueSize: 2048
   maxExportBatchSize: 512
 '
 ```
+
+Set `batchSpanProcessor.workers` above `1` to export span batches concurrently.
+The default is `1`; omitting `workers` or setting it to `0` also uses one worker.
+This setting is available only in YAML. Spans with the same trace ID go to the
+same worker. Each worker has its own queue and uses the configured batch size
+and timeouts. The total queue capacity is `workers * maxQueueSize` for the
+effective worker count, and a worker can drop spans when its own queue is full.
+If you register a custom span exporter, it must support concurrent exports to
+use multiple workers.
+
+With the Go SDK's experimental `OTEL_GO_X_OBSERVABILITY=true` setting, Prometheus
+distinguishes each worker's batch span processor metrics by the
+`otel_component_name` label. For example, four workers in a fresh process can
+appear as `batching_span_processor/0` through `batching_span_processor/3`.
+The SDK assigns the numeric suffixes, so don't rely on specific values.
 
 Skipper creates up to 5 different
 [spans](https://opentelemetry.io/docs/concepts/signals/traces/#spans):

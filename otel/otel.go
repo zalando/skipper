@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/exporters/autoexport"
@@ -85,7 +86,10 @@ type ExporterOtlp struct {
 	Headers  map[string]string `yaml:"headers"`
 }
 
+// BatchSpanProcessor configures span batching. Queue and batch sizes are per worker.
 type BatchSpanProcessor struct {
+	// Workers controls export concurrency. Zero uses the default of one worker.
+	Workers            int           `yaml:"workers"`
 	ScheduleDelay      time.Duration `yaml:"scheduleDelay"`
 	ExportTimeout      time.Duration `yaml:"exportTimeout"`
 	MaxQueueSize       int           `yaml:"maxQueueSize"`
@@ -122,6 +126,9 @@ func Init(ctx context.Context, o *Options) (shutdown func(context.Context) error
 		log.Debug("OpenTelemetry pipeline initialized externally")
 		return func(context.Context) error { return nil }, nil
 	}
+	if o.BatchSpanProcessor.Workers < 0 {
+		return nil, fmt.Errorf("invalid batchSpanProcessor.workers %d: must be non-negative", o.BatchSpanProcessor.Workers)
+	}
 
 	for _, name := range []string{
 		"OTEL_TRACES_EXPORTER",
@@ -143,16 +150,19 @@ func Init(ctx context.Context, o *Options) (shutdown func(context.Context) error
 	log.Debugf("Options: %+v", o)
 
 	var shutdownFuncs []func(context.Context) error
+	var shutdownOnce sync.Once
 
 	// shutdown calls cleanup functions registered via shutdownFuncs.
 	// The errors from the calls are joined.
 	// Each registered cleanup will be invoked once.
 	shutdown = func(ctx context.Context) error {
 		var err error
-		for _, fn := range shutdownFuncs {
-			err = errors.Join(err, fn(ctx))
-		}
-		shutdownFuncs = nil
+		shutdownOnce.Do(func() {
+			for i := len(shutdownFuncs) - 1; i >= 0; i-- {
+				err = errors.Join(err, shutdownFuncs[i](ctx))
+			}
+			shutdownFuncs = nil
+		})
 		return err
 	}
 
@@ -196,7 +206,8 @@ func Init(ctx context.Context, o *Options) (shutdown func(context.Context) error
 	batcherOpt := withBatcher(spanExporter, o)
 
 	tracerProvider := trace.NewTracerProvider(batcherOpt, resourceOpt, samplerOpt)
-	shutdownFuncs = append(shutdownFuncs, tracerProvider.Shutdown)
+	// Let the provider drain spans before closing the exporter, and avoid closing it twice.
+	shutdownFuncs[len(shutdownFuncs)-1] = tracerProvider.Shutdown
 
 	otel.SetTracerProvider(tracerProvider)
 
@@ -254,7 +265,7 @@ func newSpanExporter(ctx context.Context, o *Options) (trace.SpanExporter, error
 //	OTEL_BSP_SCHEDULE_DELAY
 //	OTEL_BSP_EXPORT_TIMEOUT
 func withBatcher(spanExporter trace.SpanExporter, o *Options) trace.TracerProviderOption {
-	return trace.WithBatcher(spanExporter, func(bspo *trace.BatchSpanProcessorOptions) {
+	configure := func(bspo *trace.BatchSpanProcessorOptions) {
 		if o.BatchSpanProcessor.ScheduleDelay != 0 {
 			bspo.BatchTimeout = o.BatchSpanProcessor.ScheduleDelay
 		}
@@ -267,7 +278,11 @@ func withBatcher(spanExporter trace.SpanExporter, o *Options) trace.TracerProvid
 		if o.BatchSpanProcessor.MaxExportBatchSize != 0 {
 			bspo.MaxExportBatchSize = o.BatchSpanProcessor.MaxExportBatchSize
 		}
-	})
+	}
+	if workers := o.BatchSpanProcessor.Workers; workers > 1 {
+		return trace.WithSpanProcessor(newShardedSpanProcessor(spanExporter, workers, configure))
+	}
+	return trace.WithBatcher(spanExporter, configure)
 }
 
 // withResource configures the resource for the TracerProvider using

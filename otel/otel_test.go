@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"gopkg.in/yaml.v2"
 )
 
 func TestMain(m *testing.M) {
@@ -94,6 +97,11 @@ func TestOtel(t *testing.T) {
 			env: map[string]string{
 				"OTEL_TRACES_EXPORTER": "console",
 			},
+		},
+		{
+			name:      "negative batch span processor workers",
+			opt:       &Options{BatchSpanProcessor: BatchSpanProcessor{Workers: -1}},
+			errString: "invalid batchSpanProcessor.workers -1: must be non-negative",
 		},
 		{
 			name: "test otel exporter auto with batchers",
@@ -483,4 +491,79 @@ func hasLabel(m *dto.Metric, name, value string) bool {
 		}
 	}
 	return false
+}
+
+func TestBatchSpanProcessorWorkers(t *testing.T) {
+	for _, workers := range []int{0, 1, 4} {
+		t.Run(strconv.Itoa(workers), func(t *testing.T) {
+			t.Setenv("OTEL_GO_X_OBSERVABILITY", "true")
+			t.Setenv("OTEL_BSP_MAX_QUEUE_SIZE", "16")
+			t.Setenv("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "8")
+
+			var opts Options
+			if err := yaml.Unmarshal([]byte("batchSpanProcessor: {workers: "+strconv.Itoa(workers)+", scheduleDelay: 1h}"), &opts); err != nil {
+				t.Fatal(err)
+			}
+			if got := opts.BatchSpanProcessor.Workers; got != workers {
+				t.Fatalf("decoded workers = %d, want %d", got, workers)
+			}
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			reg := prometheus.NewRegistry()
+			opts.PrometheusRegisterer = reg
+			opts.TracesExporter = "otlp"
+			opts.ExporterOtlp.Endpoint = srv.URL
+			opts.Sampler = "always_on"
+			shutdown, err := Init(t.Context(), &opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := shutdown(context.Background()); err != nil {
+					t.Error(err)
+				}
+			}()
+
+			want := max(1, workers)
+			tracer := otel.Tracer("batch-workers-test")
+			for i := range want {
+				_, span := tracer.Start(sampledBatchParent(i), "span")
+				span.End()
+			}
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			components := make(map[string]struct{})
+			for _, family := range families {
+				if family.GetName() != "otel_sdk_processor_span_queue_capacity" {
+					continue
+				}
+				for _, metric := range family.GetMetric() {
+					if got := metric.GetGauge().GetValue(); got != 16 {
+						t.Errorf("queue capacity = %v, want 16", got)
+					}
+					for _, label := range metric.GetLabel() {
+						if label.GetName() == "otel_component_name" {
+							components[label.GetValue()] = struct{}{}
+						}
+					}
+				}
+			}
+			if len(components) != want {
+				t.Errorf("got queue metrics for %v, want %d distinct workers", components, want)
+			}
+			if err := shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := requests.Load(); got != int64(want) {
+				t.Errorf("export requests after shutdown = %d, want %d", got, want)
+			}
+		})
+	}
 }
