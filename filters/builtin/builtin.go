@@ -254,6 +254,7 @@ func Filters() []filters.Spec {
 		tls.NewMtlsSanIP(),
 		tls.NewMtlsSanURI(),
 		tls.NewProxySSLVerifyOff(),
+		tls.NewJA4Fingerprint(),
 	}
 }
 
