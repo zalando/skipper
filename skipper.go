@@ -54,6 +54,7 @@ import (
 	"github.com/zalando/skipper/logging"
 	"github.com/zalando/skipper/metrics"
 	skpnet "github.com/zalando/skipper/net"
+	"github.com/zalando/skipper/net/ja4"
 	sotel "github.com/zalando/skipper/otel"
 	"github.com/zalando/skipper/predicates"
 	pauth "github.com/zalando/skipper/predicates/auth"
@@ -1747,6 +1748,7 @@ func listenAndServeQuit(
 	srv := &http.Server{
 		Addr:              address,
 		TLSConfig:         tlsConfig,
+		ConnContext:       ja4.ContextWithConn,
 		Handler:           handler,
 		ReadTimeout:       o.ReadTimeoutServer,
 		ReadHeaderTimeout: o.ReadHeaderTimeoutServer,
@@ -1858,7 +1860,7 @@ func listenAndServeQuit(
 			}()
 		}
 
-		if err := srv.ServeTLS(l, "", ""); err != http.ErrServerClosed {
+		if err := srv.ServeTLS(ja4.WrapListener(l), "", ""); err != http.ErrServerClosed {
 			log.Errorf("ServeTLS failed: %v", err)
 			return err
 		}
@@ -2669,6 +2671,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		ptls.NewTLSClientCheckSanCIDR(),
 		ptls.NewTLSClientCheckSanIP(),
 		ptls.NewTLSClientCheckSanURI(),
+		ptls.NewJA4(),
 	)
 
 	// provide default value for wrapper if not defined
