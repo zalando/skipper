@@ -267,6 +267,12 @@ func (fb *fwdBackend) Do(routes []*Route) []*Route {
 		loopRoute.Id += "_loop"
 		loopRoute.BackendType = ShuntBackend
 		loopRoute.Backend = ""
+		for j, p := range loopRoute.Predicates {
+			switch p.Name {
+			case "Traffic", "TrafficSegment":
+				loopRoute.Predicates[j] = &Predicate{Name: "True"}
+			}
+		}
 		loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
 			Name: "HeaderRegexp",
 			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},

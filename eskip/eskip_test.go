@@ -879,6 +879,34 @@ func TestForwardPreProcessor(t *testing.T) {
 		assert.Len(t, second, 3)
 		assert.Equal(t, "r1_loop", second[2].Id)
 	})
+
+	t.Run("replaces Traffic and TrafficSegment with True in loop route", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`
+			r1: Path("/orders") && Traffic(0.1) -> <forward>;
+			r2: Path("/items") && TrafficSegment(0.0, 0.5) -> <forward>;
+		`)
+		orig := []*Route{routes[0].Copy(), routes[1].Copy()}
+
+		got := ForwardPreProcessor(target).Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.Len(t, got, 4)
+
+		assert.Contains(t, got[0].Predicates, &Predicate{Name: "Traffic", Args: []interface{}{0.1}})
+		assert.Contains(t, got[1].Predicates, &Predicate{Name: "TrafficSegment", Args: []interface{}{0.0, 0.5}})
+
+		assert.Equal(t, "r1_loop", got[2].Id)
+		assert.Contains(t, got[2].Predicates, &Predicate{Name: "True"})
+		for _, p := range got[2].Predicates {
+			assert.NotEqual(t, "Traffic", p.Name)
+		}
+
+		assert.Equal(t, "r2_loop", got[3].Id)
+		assert.Contains(t, got[3].Predicates, &Predicate{Name: "True"})
+		for _, p := range got[3].Predicates {
+			assert.NotEqual(t, "TrafficSegment", p.Name)
+		}
+	})
 }
 
 func BenchmarkParsePredicates(b *testing.B) {

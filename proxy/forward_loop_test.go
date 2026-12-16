@@ -14,6 +14,8 @@ import (
 
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/predicates/primitive"
+	"github.com/zalando/skipper/predicates/traffic"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
@@ -770,6 +772,244 @@ func TestForwardLoopDetection(t *testing.T) {
 		}
 		if string(body2) != "backend-ok" {
 			t.Fatalf("expected body %q, got %q", "backend-ok", string(body2))
+		}
+	})
+}
+
+func newForwardProxyWithTrafficPredicates(target string, routes ...*eskip.Route) *proxytest.TestProxy {
+	return proxytest.WithRoutingOptions(
+		builtin.MakeRegistry(),
+		routing.Options{
+			PreProcessors: []routing.PreProcessor{eskip.ForwardPreProcessor(target)},
+			Predicates: []routing.PredicateSpec{
+				traffic.New(),
+				traffic.NewSegment(),
+				primitive.NewTrue(),
+			},
+		},
+		routes...,
+	)
+}
+
+func TestForwardLoopDetectionWithTrafficPredicates(t *testing.T) {
+	const trials = 50
+
+	captureFlag := func(t *testing.T, client *http.Client, url, routeID string, getFlag func() string) string {
+		t.Helper()
+		for range 100 {
+			req, err := http.NewRequest(http.MethodGet, url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doForwardRequest(t, client, req)
+			if flag := getFlag(); strings.HasPrefix(flag, routeID+":") {
+				return flag
+			}
+		}
+		t.Fatalf("failed to capture forward loop flag for route %q", routeID)
+		return ""
+	}
+
+	t.Run("traffic_returning_request_with_loop_flag", func(t *testing.T) {
+		var hits atomic.Int32
+		var mu sync.Mutex
+		var capturedFlag string
+
+		podB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			mu.Lock()
+			if flag := r.Header.Get("X-Skipper-Request-Flags"); strings.HasPrefix(flag, "routeA:") {
+				capturedFlag = flag
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("forwarded"))
+		}))
+		defer podB.Close()
+
+		skipperA := newForwardProxyWithTrafficPredicates(
+			podB.URL,
+			eskip.MustParse(`
+				routeA: Path("/orders") && Traffic(0.5) -> <forward>;
+				fallback: Path("/orders") -> status(200) -> inlineContent("fallback") -> <shunt>;
+			`)...,
+		)
+		defer skipperA.Close()
+
+		client := newTestHTTPClient(t)
+		flag := captureFlag(t, client, skipperA.URL+"/orders", "routeA", func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			return capturedFlag
+		})
+
+		hits.Store(0)
+		for i := range trials {
+			req, err := http.NewRequest(http.MethodGet, skipperA.URL+"/orders", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Skipper-Request-Flags", flag)
+
+			rsp, body := doForwardRequest(t, client, req)
+			assertLoopResponse(t, rsp, body, "routeA")
+			if hits.Load() != 0 {
+				t.Fatalf("trial %d: expected pod B not to be called on looping request, got %d hits", i, hits.Load())
+			}
+		}
+	})
+
+	t.Run("traffic_end_to_end_loop", func(t *testing.T) {
+		const maxHops = 5
+		var reqHits atomic.Int32
+		var skipperAURL string
+		backendClient := newTestHTTPClient(t)
+
+		podB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if reqHits.Add(1) >= maxHops {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("max-hops-reached"))
+				return
+			}
+			proxyBack(t, backendClient, skipperAURL, w, r, nil)
+		}))
+		defer podB.Close()
+
+		skipperA := newForwardProxyWithTrafficPredicates(
+			podB.URL,
+			eskip.MustParse(`
+				routeA: Path("/orders") && Traffic(0.5) -> <forward>;
+				fallback: Path("/orders") -> status(200) -> inlineContent("fallback") -> <shunt>;
+			`)...,
+		)
+		defer skipperA.Close()
+		skipperAURL = skipperA.URL
+
+		client := newTestHTTPClient(t)
+		forwardedCount := 0
+		for range 200 {
+			reqHits.Store(0)
+			req, err := http.NewRequest(http.MethodGet, skipperA.URL+"/orders", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rsp, body := doForwardRequest(t, client, req)
+			if reqHits.Load() == 0 {
+				if rsp.StatusCode != http.StatusOK || string(body) != "fallback" {
+					t.Fatalf("expected fallback 200, got %d %q", rsp.StatusCode, string(body))
+				}
+				continue
+			}
+
+			forwardedCount++
+			assertLoopResponse(t, rsp, body, "routeA")
+			if reqHits.Load() != 1 {
+				t.Fatalf("expected pod B to be called once on loop, got %d", reqHits.Load())
+			}
+			if forwardedCount >= 20 {
+				break
+			}
+		}
+		if forwardedCount < 20 {
+			t.Fatalf("expected at least 20 forwarded requests, got %d", forwardedCount)
+		}
+	})
+
+	t.Run("traffic_segment_with_sibling_route", func(t *testing.T) {
+		var hits atomic.Int32
+		var mu sync.Mutex
+		var capturedFlag string
+
+		podB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			mu.Lock()
+			if flag := r.Header.Get("X-Skipper-Request-Flags"); strings.HasPrefix(flag, "routeA:") {
+				capturedFlag = flag
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("forwarded"))
+		}))
+		defer podB.Close()
+
+		skipperA := newForwardProxyWithTrafficPredicates(
+			podB.URL,
+			eskip.MustParse(`
+				routeA: Path("/orders") && TrafficSegment(0.0, 0.5) -> <forward>;
+				routeB: Path("/orders") && TrafficSegment(0.5, 1.0) -> status(200) -> inlineContent("other-segment") -> <shunt>;
+			`)...,
+		)
+		defer skipperA.Close()
+
+		client := newTestHTTPClient(t)
+		flag := captureFlag(t, client, skipperA.URL+"/orders", "routeA", func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			return capturedFlag
+		})
+
+		hits.Store(0)
+		for i := range trials {
+			req, err := http.NewRequest(http.MethodGet, skipperA.URL+"/orders", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Skipper-Request-Flags", flag)
+
+			rsp, body := doForwardRequest(t, client, req)
+			assertLoopResponse(t, rsp, body, "routeA")
+			if hits.Load() != 0 {
+				t.Fatalf("trial %d: expected pod B not to be called on looping request, got %d hits", i, hits.Load())
+			}
+		}
+	})
+
+	t.Run("traffic_segment_cross_segment_reforward", func(t *testing.T) {
+		var hits atomic.Int32
+		var mu sync.Mutex
+		var capturedFlag string
+
+		podB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			mu.Lock()
+			if flag := r.Header.Get("X-Skipper-Request-Flags"); strings.HasPrefix(flag, "routeA:") {
+				capturedFlag = flag
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("forwarded"))
+		}))
+		defer podB.Close()
+
+		skipperA := newForwardProxyWithTrafficPredicates(
+			podB.URL,
+			eskip.MustParse(`
+				routeA: Path("/orders") && TrafficSegment(0.0, 0.5) -> <forward>;
+				routeB: Path("/orders") && TrafficSegment(0.5, 1.0) -> <forward>;
+			`)...,
+		)
+		defer skipperA.Close()
+
+		client := newTestHTTPClient(t)
+		flag := captureFlag(t, client, skipperA.URL+"/orders", "routeA", func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			return capturedFlag
+		})
+
+		hits.Store(0)
+		for i := range trials {
+			req, err := http.NewRequest(http.MethodGet, skipperA.URL+"/orders", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Skipper-Request-Flags", flag)
+
+			rsp, body := doForwardRequest(t, client, req)
+			assertLoopResponse(t, rsp, body, "routeA")
+			if hits.Load() != 0 {
+				t.Fatalf("trial %d: expected pod B not to be called on looping request, got %d hits", i, hits.Load())
+			}
 		}
 	})
 }
