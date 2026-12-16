@@ -36,10 +36,11 @@ type poller struct {
 	quit    chan struct{}
 
 	// Preprocessors
-	defaultFilters *eskip.DefaultFilters
-	oauth2Config   *auth.OAuthConfig
-	editRoute      []*eskip.Editor
-	cloneRoute     []*eskip.Clone
+	defaultFilters             *eskip.DefaultFilters
+	oauth2Config               *auth.OAuthConfig
+	editRoute                  []*eskip.Editor
+	cloneRoute                 []*eskip.Clone
+	forwardBackendPreProcessor routing.PreProcessor
 
 	// visibility
 	tracer              ot.Tracer
@@ -218,6 +219,10 @@ func (p *poller) process(routes []*eskip.Route) []*eskip.Route {
 
 	for _, cloner := range p.cloneRoute {
 		routes = cloner.Do(routes)
+	}
+
+	if p.forwardBackendPreProcessor != nil {
+		routes = p.forwardBackendPreProcessor.Do(routes)
 	}
 
 	// sort the routes; otherwise, it will lead to different etag values for the same route list for different orders

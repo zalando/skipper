@@ -1,1 +1,2 @@
-kube_rg__default__my_test__all__0_0: PathSubtree("/") -> status(200) -> <forward>;
+kube_rg__default__my_test__all__0_0: PathSubtree("/") -> appendRequestHeader("x-skipper-request-flags", "kube_rg__default__my_test__all__0_0:a9e55c1addd3dd49") -> "http://forward.example";
+kube_rg__default__my_test__all__0_0_loop: PathSubtree("/") && HeaderRegexp("x-skipper-request-flags", "(^|,\\s*)kube_rg__default__my_test__all__0_0:a9e55c1addd3dd49(\\s*,|$)") -> setResponseHeader("x-skipper-response-flags", "routing-loop-detected in route \"kube_rg__default__my_test__all__0_0\"") -> status(465) -> inlineContent("routing-loop-detected in route \"kube_rg__default__my_test__all__0_0\"") -> <shunt>;
