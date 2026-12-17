@@ -108,6 +108,7 @@ func newLocalBackend(t *testing.T) string {
 
 func upstreamResponse(status int, body string) *http.Response {
 	return &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: status,
 		Header:     http.Header{"Content-Type": {"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
@@ -582,6 +583,7 @@ func TestCacheFilter_Metrics(t *testing.T) {
 		// STALE: advance past TTL but inside SWR window
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
@@ -790,6 +792,7 @@ func TestCacheFilter_UnsafeMethod_InvalidatesCache(t *testing.T) {
 	postCtx := newCtx("POST", url, "")
 	f.Request(postCtx)
 	postCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{},
 		Body:       http.NoBody,
@@ -830,6 +833,7 @@ func TestCacheFilter_UnsafeMethod_4xx_DoesNotInvalidate(t *testing.T) {
 	deleteCtx := newCtx("DELETE", url, "")
 	f.Request(deleteCtx)
 	deleteCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusForbidden,
 		Header:     http.Header{},
 		Body:       http.NoBody,
@@ -859,7 +863,7 @@ func TestCacheFilter_SafeMethod_DoesNotInvalidate(t *testing.T) {
 
 	headCtx := newCtx("HEAD", url, "")
 	f.Request(headCtx)
-	headCtx.FResponse = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
+	headCtx.FResponse = &http.Response{Request: &http.Request{}, StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
 	f.Response(headCtx)
 
 	ctx2 := newCtx("GET", url, "")
@@ -917,6 +921,7 @@ func TestCacheFilter_NoCacheResponse_StoredWithZeroTTL(t *testing.T) {
 		hdr.Set("ETag", `"etag-v1"`)
 		hdr.Set("Content-Type", "application/json")
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     hdr,
 			Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
@@ -962,6 +967,7 @@ func TestCacheFilter_NoCacheResponse_ForceRevalidation(t *testing.T) {
 		hdr.Set("ETag", `"etag-v1"`)
 		hdr.Set("Content-Type", "application/json")
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     hdr,
 			Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
@@ -997,6 +1003,7 @@ func TestCacheFilter_ProxyRevalidate_BlocksStale(t *testing.T) {
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			fetchCount++
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"proxy-revalidate"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
@@ -1038,6 +1045,7 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			fetchCount++
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"s-maxage=1"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
@@ -1074,6 +1082,7 @@ func TestCacheFilter_MustRevalidate_ForcesRevalidationWhenStale(t *testing.T) {
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			fetchCount.Add(1)
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"must-revalidate"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
@@ -1138,6 +1147,7 @@ func TestCacheFilter_SharedStorage_RouteIsolation(t *testing.T) {
 	ctx1 := newCtxWithRoute("GET", url, "", "route-a")
 	f1.Request(ctx1)
 	ctx1.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Cache-Control": {"public, max-age=300"}},
 		Body:       io.NopCloser(strings.NewReader(`{"route":"a"}`)),
@@ -1385,6 +1395,7 @@ func TestCacheFilter_HEAD_200_FreshensStoredEntry(t *testing.T) {
 	proxyMiss(f, headCtx) // serves from cache, sets FServed=true
 	// Simulate upstream returning a HEAD 200 with updated headers.
 	headCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header: http.Header{
 			"Etag":          {`"v2"`},
@@ -1558,6 +1569,7 @@ func TestCacheFilter_HEAD_NoStoredEntry_NoFreshen(t *testing.T) {
 	headCtx := newCtx("HEAD", url, "")
 	f.Request(headCtx) // no entry, not served from cache
 	headCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Etag": {`"v1"`}},
 		Body:       http.NoBody,
@@ -1632,6 +1644,7 @@ func TestCacheFilter_NonCacheableMethod_BypassesCache(t *testing.T) {
 				t.Fatalf("%s must not be served by the cache", method)
 			}
 			ctx1.FResponse = &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header: http.Header{
 					"Allow":         {"GET, HEAD, OPTIONS"},
@@ -1756,6 +1769,7 @@ func TestCacheFilter_Revalidate200_HopByHop_NotStored(t *testing.T) {
 
 		// 3. Set fetch stub to return a 200 with hop-by-hop headers
 		rsp200 := &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{},
 			Body:       io.NopCloser(strings.NewReader("newbody")),
@@ -2211,6 +2225,7 @@ func TestCacheFilter_StaleIfError_Expired_NotServed(t *testing.T) {
 
 		f.fetch = func(*http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusServiceUnavailable,
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader("")),
@@ -2966,6 +2981,7 @@ func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"private"}`)),
@@ -2983,6 +2999,7 @@ func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		atomic.AddInt64(&fetchCount, 1)
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"private"}`)),
@@ -3001,6 +3018,7 @@ func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"private, max-age=300"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"user-specific"}`)),
@@ -3017,6 +3035,7 @@ func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		atomic.AddInt64(&fetchCount, 1)
 		return &http.Response{
+			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"private, max-age=300"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"user-specific"}`)),
@@ -3050,6 +3069,7 @@ func TestCacheFilter_HEAD_Freshen_BodyHeaderSkipped(t *testing.T) {
 
 	// HEAD response contains Content-Length (body-related header) — must NOT update stored entry
 	headCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header: http.Header{
 			"Content-Length": {"999"},
@@ -3095,6 +3115,7 @@ func TestCacheFilter_HEAD_Freshen_SetError(t *testing.T) {
 	headCtx := newCtx("HEAD", url, "")
 	f.Request(headCtx)
 	headCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Cache-Control": {"public, max-age=300"}},
 		Body:       http.NoBody,
@@ -3167,6 +3188,7 @@ func TestCacheFilter_UnsafeMethod_DeleteError_ContinuesSilently(t *testing.T) {
 	postCtx := newCtx("POST", url, "")
 	f.Request(postCtx)
 	postCtx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{},
 		Body:       http.NoBody,
@@ -3196,6 +3218,7 @@ func TestCacheFilter_Response_BodyReadError_NotCached(t *testing.T) {
 
 	// Response with an erroring body reader
 	ctx.FResponse = &http.Response{
+		Request:    &http.Request{}, // a backend response carries its request
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Cache-Control": {"max-age=300"}},
 		Body:       errReader{},
@@ -3280,6 +3303,7 @@ func TestCacheFilter_Revalidate_RFC_NoStore_NotStored(t *testing.T) {
 		// Seed a cacheable entry first
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
@@ -3297,6 +3321,7 @@ func TestCacheFilter_Revalidate_RFC_NoStore_NotStored(t *testing.T) {
 		// Background revalidation returns no-store
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
@@ -3345,6 +3370,7 @@ func TestCacheFilter_Revalidate_SetError_HandledGracefully(t *testing.T) {
 
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"max-age=300"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
@@ -4065,6 +4091,7 @@ func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
 
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
@@ -4084,6 +4111,7 @@ func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
 		// returns a response that is not public/must-revalidate.
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
+				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v2-must-not-be-stored"}`)),

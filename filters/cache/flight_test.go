@@ -482,11 +482,18 @@ func TestFlight_D_PanicInLaterResponseFilter(t *testing.T) {
 	e.requireNoOpenFlights(t)
 }
 
-// Existing users: the filter must not opt in to Response() on proxy error exits.
-func TestFlight_NoOptInToErrorResponse(t *testing.T) {
-	cf := newTestFilter(t, time.Minute, time.Second, time.Second)
-	if h, ok := any(cf).(interface{ HandleErrorResponse() bool }); ok && h.HandleErrorResponse() {
-		t.Fatal("cache() must not opt in to Response() on proxy error exits")
+// The filter opts in to Response() on proxy error exits so that a stored copy
+// can stand in for an unavailable origin.
+func TestFlight_OptsInToErrorResponse(t *testing.T) {
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
+	t.Cleanup(func() { spec.(*cacheSpec).Close() })
+	f, err := spec.CreateFilter([]any{"1m", "10s", "30s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok := f.(interface{ HandleErrorResponse() bool })
+	if !ok || !h.HandleErrorResponse() {
+		t.Fatalf("HandleErrorResponse opt-in = %v (implemented %v), want true", ok && h.HandleErrorResponse(), ok)
 	}
 }
 
