@@ -436,6 +436,18 @@ using formats Codahale (json) or Prometheus and be configured by
 `-metrics-flavour=`, which defaults to `codahale`. To expose both
 formats you can use a comma separated list: `-metrics-flavour=codahale,prometheus`.
 
+### Backend, serve, and response duration metrics
+
+Skipper exposes three distinct request latency histograms (or Codahale timers) that cover different parts of a request lifecycle:
+
+| Prometheus / OTel metric | Codahale key | Measured interval | Enabling flags |
+|---|---|---|---|
+| `skipper_backend_duration_seconds` (`route`, `host`, `zone`) | `backend.<route>`, `backendhost.<host>`, `backendzone.<zone>` | Backend round-trip from sending the request to the backend until response headers are received (excludes proxy errors, response filters, and body streaming). Separate unlabeled combined metric: `skipper_backend_combined_duration_seconds` (`all.backend`). | `route` on by default (`-route-backend-metrics`, off with `-disable-metrics-compat`); `host`: `-backend-host-metrics`; `zone`: `-backend-zone-metrics` |
+| `skipper_serve_host_duration_seconds` (`code`, `method`, `host`) | `servehost.<host>[.<method>][.<code>]` | End-to-end request serving from request entry until finishing streaming the response (or error response) to the client, including route lookup, filters, backend round-trip, and body streaming. Per-route equivalent: `skipper_serve_route_duration_seconds` (`serveroute.*`). | `-serve-host-metrics` (and `-serve-route-metrics`; labels toggled via `-serve-method-metric`, `-serve-status-code-metric`) |
+| `skipper_response_duration_seconds` (`code`, `method`, `route`) | `response.<code>.<method>.skipper.<route>` | Writing response headers and streaming the response body to the client after response filters finish (not recorded if streaming fails). | `route` on by default (`-route-response-metrics`, off with `-disable-metrics-compat`); combined `route=""` (`all.response.*`): `-combined-response-metrics` |
+
+For Skipper's internal request/response overhead excluding filters, backend round-trip, and response streaming, see [Proxy Metrics](#proxy-metrics) (`skipper_proxy_total_duration_seconds`).
+
 ### Prometheus
 
 In case you want to get metrics in [Prometheus](https://prometheus.io/) format exposed, use this
@@ -449,7 +461,8 @@ common metrics endpoint :9911/metrics.
 To monitor skipper we recommend the following queries:
 
 - P99 Proxy latency: `histogram_quantile(0.99, sum(rate(skipper_proxy_total_duration_seconds_bucket{}[1m])) by (le))`
-- P99 backend latency: `histogram_quantile(0.99, sum(rate(skipper_serve_host_duration_seconds_bucket{}[1m])) by (le))`
+- P99 backend latency: `histogram_quantile(0.99, sum(rate(skipper_backend_duration_seconds_bucket{}[1m])) by (le))`
+- P99 end-to-end serve latency by host (requires `-serve-host-metrics`): `histogram_quantile(0.99, sum(rate(skipper_serve_host_duration_seconds_bucket{}[1m])) by (le))`
 - HTTP 2xx rate: `histogram_quantile(0.99, sum(rate(skipper_serve_host_duration_seconds_bucket{code =~ "2.*"}[1m])) by (le) )`
 - HTTP 4xx rate: `histogram_quantile(0.99, sum(rate(skipper_serve_host_duration_seconds_bucket{code =~ "4.*"}[1m])) by (le) )`
 - HTTP 5xx rate: `histogram_quantile(0.99, sum(rate(skipper_serve_host_duration_seconds_bucket{code =~ "52.*"}[1m])) by (le) )`
