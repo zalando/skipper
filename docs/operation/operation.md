@@ -2356,6 +2356,11 @@ it, there is no stale-while-revalidate. Consequences to be aware of:
 - When no entry is stored (leader failed, disconnected, or the response is not cacheable)
   waiting requests become the next leader, at most three times, counted in
   `cache.flight_takeover`.
+- When the refresh of an expired entry gets an origin `5xx`, or the proxy reports that the
+  origin is unavailable (`502`, `503`, `504`), and the stored copy expired no longer ago than
+  the `staleIfError` argument, the stored copy is served (`STALE`, `cache.stale_if_error`) and
+  kept; the requests that waited for that flight get it too. A `5xx`, a truncated body or a
+  `304` never overwrites a stored good response.
 
 The L1 memory budget defaults to 25% of the container's cgroup memory limit,
 falling back to 2 GB if the limit is unreadable. Override with
@@ -2398,6 +2403,8 @@ flowchart TD
 - `cache.hit`: Counter, request served from cache without contacting the upstream
 - `cache.miss`: Counter, request not in cache; upstream was contacted
 - `cache.stale`: Counter, expired entry served (`STALE`) after a follower's wait for the refresh ran out, or for `only-if-cached`
+- `cache.stale_if_error`: Counter, origin 5xx, or proxy-built 502/503/504 (origin unreachable, timeout, circuit breaker open), replaced by the stored copy inside the stale-if-error window
+- `cache.proxy_error_skipped`: Counter, responses built by the proxy itself (the request exited with an error) that `cache()` did not store; a high rate on a healthy route means a response is wrongly seen as proxy-built
 
 **Flights:**
 

@@ -17,4 +17,12 @@
 // is served the expired copy, labelled STALE, if it is still stored. In force
 // mode an expired entry is kept for staleIfError, and cache() takes no
 // swrWindow argument: cache(ttl, errorTTL[, staleIfError[, keyHeaders]]).
+//
+// Stale-if-error: when the request that refreshes an expired entry sees an
+// origin 5xx, or the proxy reports that the origin is unavailable (502, 503 or
+// 504: not reachable, timeout, circuit breaker open), it is served the stored
+// copy if it expired no longer ago than the staleIfError argument, and the
+// requests that waited for it get the same copy. The stored copy is kept: a
+// failure, a truncated body or a 304 never overwrites it. Responses that the
+// proxy built itself are never stored.
 package cache

@@ -494,6 +494,12 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		if reqDir.maxStale >= 0 && f.serveStored(ctx, entry, reqDir) {
 			return
 		}
+		// The flight this request waited for ended with an origin error that the
+		// stored copy covered: serve that copy instead of asking the origin again.
+		if covered, _ := ctx.StateBag()[stateBagFlightStale].(bool); covered && f.canStandInForError(entry) {
+			f.serveStale(ctx, entry, "cache.stale_if_error")
+			return
+		}
 		f.flightMiss(ctx, key, entry, reqDir)
 		return
 	}
@@ -534,12 +540,19 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	ctx.Serve(headBodyOmitted(method, rsp))
 }
 
+// staleAllowed reports whether the entry's own response headers allow it to be
+// served after it expired: not with must-revalidate, proxy-revalidate, no-cache
+// or s-maxage (RFC 9111 §4.2.4, §5.2.2).
+func staleAllowed(entry *Entry) bool {
+	d := parseCacheControl(entry.Header)
+	return !(d.mustRevalidate || d.proxyRevalidate || d.noCache || d.sMaxAge >= 0)
+}
+
 // serveStored serves an expired entry labelled STALE, without any refresh. It
 // reports false, and serves nothing, when the entry must not be served stale:
 // the response forbids it or the client's max-stale does not allow it.
 func (f *cacheFilter) serveStored(ctx filters.FilterContext, entry *Entry, reqDir requestCacheDirectives) bool {
-	d := parseCacheControl(entry.Header)
-	if d.mustRevalidate || d.proxyRevalidate || d.noCache || d.sMaxAge >= 0 {
+	if !staleAllowed(entry) {
 		return false
 	}
 	// RFC 9111 §5.2.1 max-stale.
@@ -549,6 +562,12 @@ func (f *cacheFilter) serveStored(ctx filters.FilterContext, entry *Entry, reqDi
 			return false
 		}
 	}
+	f.serveStale(ctx, entry, "cache.stale")
+	return true
+}
+
+// serveStale serves the expired entry labelled STALE and counts it as counter.
+func (f *cacheFilter) serveStale(ctx filters.FilterContext, entry *Entry, counter string) {
 	now := time.Now()
 	rsp := &http.Response{
 		StatusCode: entry.StatusCode,
@@ -558,9 +577,11 @@ func (f *cacheFilter) serveStored(ctx filters.FilterContext, entry *Entry, reqDi
 	rsp.Header.Set(cacheStatusHeader, cacheStatusStale)
 	tagSpan(ctx, cacheStatusStale, -1)
 	setAgeHeader(rsp, entry, now)
-	f.metrics.IncCounter("cache.stale")
-	if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-		p.IncCacheResult("stale", statusCodeClass(entry.StatusCode))
+	f.metrics.IncCounter(counter)
+	if counter == "cache.stale" {
+		if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
+			p.IncCacheResult("stale", statusCodeClass(entry.StatusCode))
+		}
 	}
 	f.updateLRUBytesGauge(ctx)
 	method := ctx.Request().Method
@@ -571,10 +592,9 @@ func (f *cacheFilter) serveStored(ctx filters.FilterContext, entry *Entry, reqDi
 			Body:       http.NoBody,
 			Request:    ctx.Request(), // link response to originating request per net/http convention
 		})
-		return true
+		return
 	}
 	ctx.Serve(headBodyOmitted(method, rsp))
-	return true
 }
 
 // Checks if this response can be persisted, or handed to a party
@@ -584,6 +604,10 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 	// Only a GET fetch carries the full representation for this key; a HEAD
 	// response is body-less and must never replace or seed the GET entry.
 	if req.Method != http.MethodGet {
+		return 0, false
+	}
+	// A 304 has no body: it can confirm a stored entry but never replace it.
+	if statusCode == http.StatusNotModified {
 		return 0, false
 	}
 	// RFC mode only: no-store and private are semantic blockers (RFC 9111 §5.2.2).
@@ -607,14 +631,23 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 // and invalidates on unsafe methods.
 func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	rsp := ctx.Response()
+	if rsp == nil {
+		// The proxy exited with an error before there was a response, for
+		// example on a panic in a request filter. A flight, if any, is
+		// released when the request context ends.
+		return
+	}
 	h, _ := ctx.StateBag()[stateBagFlight].(*flightHandle)
-	stored := false
+	gaveUp, _ := ctx.StateBag()[stateBagFlightGaveUp].(bool)
+	stored, staleServed := false, false
 	if h != nil {
 		// Deferred so that the entry is in storage before any follower wakes up.
 		defer func() {
 			switch {
 			case stored:
 				h.release(flightStored)
+			case staleServed:
+				h.release(flightStaleServed)
 			case rsp.StatusCode < http.StatusInternalServerError && ctx.Request().Context().Err() == nil:
 				h.release(flightUncacheable) // healthy but not storable: followers must not queue behind it
 			default:
@@ -680,6 +713,34 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 		return
 	}
 
+	// The proxy exited with an error and built the response itself (backend
+	// unreachable, timeout, circuit breaker open, ...): responses from a backend
+	// carry their Request, and the proxy's makeErrorResponse leaves it nil. That
+	// is load-bearing here: if the proxy ever sets it, error responses would be
+	// stored. Never store it. If the origin is unavailable and a stored copy can
+	// stand in for it, serve that instead.
+	if rsp.Request == nil {
+		f.metrics.IncCounter("cache.proxy_error_skipped")
+		if (h != nil || gaveUp) && originUnavailable(rsp.StatusCode) {
+			if st := f.staleIfErrorEntry(ctx, key); st != nil {
+				f.replaceWithStale(rsp, st)
+				staleServed = true
+			}
+		}
+		return
+	}
+
+	// RFC 5861 §4: an origin 5xx seen by a flight leader (or by a follower that
+	// stopped waiting) is replaced by the stored copy while it can stand in for
+	// an error, and does not overwrite that copy.
+	if (h != nil || gaveUp) && rsp.StatusCode >= http.StatusInternalServerError {
+		if st := f.staleIfErrorEntry(ctx, key); st != nil {
+			f.replaceWithStale(rsp, st)
+			staleServed = true
+			return
+		}
+	}
+
 	if ctx.StateBag()[stateBagNoStore] == true {
 		rsp.Header.Set(cacheStatusHeader, cacheStatusMiss)
 		tagSpan(ctx, cacheStatusMiss, -1)
@@ -714,6 +775,17 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	}
 
 	rsp.Body = io.NopCloser(bytes.NewReader(body))
+
+	// Keep the last-good entry: a failure (500, 502, 503, 504) or a truncated
+	// body does not overwrite it, so its age is not reset either.
+	if bodyTruncated(rsp.Header, body) {
+		return // never store a body that is shorter than announced
+	}
+	if failureStatus(rsp.StatusCode) {
+		if st, err := f.storage.GetSilent(ctx.Request().Context(), key); err == nil && lastGood(st) {
+			return
+		}
+	}
 
 	baseKey, _ := ctx.StateBag()[stateBagBaseKey].(string)
 	if baseKey == "" {

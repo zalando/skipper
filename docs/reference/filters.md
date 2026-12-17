@@ -4283,9 +4283,22 @@ otherwise it goes to the backend itself. A response that forbids serving stale
 way. With a healthy origin nobody is served stale: waiting requests get the leader's
 fresh result.
 
-Proxy errors (backend not reachable, backend timeout, open circuit breaker)
-are never stored, and a request waiting for the failed leader takes over as
-described above.
+**Stale-if-error** (force mode, `staleIfError` below). When the request that refreshes an
+expired entry (the leader, also after a takeover, or a request that stopped waiting and went
+to the backend itself) gets a `5xx` from the backend, or the proxy answers `502`, `503` or
+`504` because the backend is unreachable, too slow (`backendTimeout`) or its circuit breaker
+is open, and the expired copy is still stored, expired for no longer than `staleIfError` and
+not itself an error, the client is served the stored copy (`X-Cache-Status: STALE`) and the
+stored copy is kept. The requests that waited for that leader are served the same copy and do
+not ask the backend again. A response that forbids serving stale (`must-revalidate`,
+`proxy-revalidate`, `no-cache`, `s-maxage`) is never served this way.
+
+The stored copy is the last good response: a `500`, `502`, `503` or `504`, a response whose
+body is shorter than its `Content-Length`, or a `304` does not overwrite it and does not reset
+its age. A `404` or another `4xx` still replaces it.
+
+Proxy errors (backend not reachable, backend timeout, open circuit breaker) are never
+stored, and a request waiting for the failed leader takes over as described above.
 
 Only `GET` and `HEAD` requests are served from the cache and only `GET`
 responses are stored; other methods bypass the cache.
@@ -4303,10 +4316,11 @@ Force-mode-only parameters (2–4 arguments):
 
 * `ttl` – freshness duration for 200 responses (string, e.g. `"5m"`)
 * `errorTTL` – freshness duration for 404/5xx responses (string)
-* `staleIfError` – optional; how long an expired entry is kept and may be served
-  when the upstream fails with a 5xx, and to a request whose wait for the
-  refresh ran out (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)).
-  Without it an expired entry is not kept, so there is no stale fallback.
+* `staleIfError` – optional; how long after it expired a stored entry is kept and
+  may be served when the backend answers `5xx` or is unavailable, see above, and to
+  a request whose wait for the refresh ran out (string,
+  [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)). Without it an expired entry
+  is not kept, so there is no stale fallback.
 
 The `swrWindow` argument that used to be the third one was removed, so
 `keyHeaders` moved from the fifth to the fourth position. A route written for the
