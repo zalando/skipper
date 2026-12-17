@@ -2239,7 +2239,13 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		)
 	}
 
-	openIDConfigCache := auth.NewOpenIDConfigCache()
+	// ensure a non-zero poll timeout
+	if o.SourcePollTimeout <= 0 {
+		o.SourcePollTimeout = defaultSourcePollTimeout
+	}
+
+	// failed OIDC discovery is retried by the next dataclient poll
+	openIDConfigCache := auth.NewOpenIDConfigCacheWithErrorTTL(o.SourcePollTimeout)
 	defer openIDConfigCache.Close()
 
 	tio := auth.TokenintrospectionOptions{
@@ -2625,11 +2631,6 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	var mo routing.MatchingOptions
 	if o.IgnoreTrailingSlash {
 		mo = routing.IgnoreTrailingSlash
-	}
-
-	// ensure a non-zero poll timeout
-	if o.SourcePollTimeout <= 0 {
-		o.SourcePollTimeout = defaultSourcePollTimeout
 	}
 
 	// check for dev mode, and set update buffer of the routes
