@@ -9,11 +9,11 @@ import (
 )
 
 // newH2Backend starts a TLS backend that accepts HTTP/2 and records the incoming protocol.
-func newH2Backend(t *testing.T, gotProto *string) *httptest.Server {
+func newH2Backend(t *testing.T, gotProto *atomicString) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gotProto != nil {
-			*gotProto = r.Proto
+			gotProto.Store(r.Proto)
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -48,7 +48,7 @@ func TestH2BackendDisabledByDefault(t *testing.T) {
 // TestH2BackendEnabled verifies that with EnableH2Backend set, a route with an
 // h2:// backend URL negotiates HTTP/2 with the TLS backend.
 func TestH2BackendEnabled(t *testing.T) {
-	var gotProto string
+	var gotProto atomicString
 	backend := newH2Backend(t, &gotProto)
 
 	h2URL := "h2" + backend.URL[len("https"):]
@@ -78,8 +78,8 @@ func TestH2BackendEnabled(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200, got %d", rsp.StatusCode)
 	}
-	if gotProto != "HTTP/2.0" {
-		t.Errorf("expected backend to receive HTTP/2.0, got %q", gotProto)
+	if got := gotProto.Load(); got != "HTTP/2.0" {
+		t.Errorf("expected backend to receive HTTP/2.0, got %q", got)
 	}
 }
 

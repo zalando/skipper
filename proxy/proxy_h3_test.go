@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,11 +16,26 @@ import (
 	snettest "github.com/zalando/skipper/net/nettest"
 )
 
+type atomicString struct {
+	v atomic.Pointer[string]
+}
+
+func (a *atomicString) Store(s string) {
+	a.v.Store(&s)
+}
+
+func (a *atomicString) Load() string {
+	if p := a.v.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
 // newH3Backend starts an HTTP/3 (QUIC) backend server using a self-signed TLS
 // certificate. It records the incoming request protocol. Returns the server's
 // UDP address ("host:port"), the TLS root pool for the self-signed cert, and
 // a cleanup func.
-func newH3Backend(t *testing.T, gotProto *string) (addr string, roots *x509.CertPool, cleanup func()) {
+func newH3Backend(t *testing.T, gotProto *atomicString) (addr string, roots *x509.CertPool, cleanup func()) {
 	t.Helper()
 
 	ca := snettest.NewCA(t)
@@ -46,7 +62,7 @@ func newH3Backend(t *testing.T, gotProto *string) (addr string, roots *x509.Cert
 		TLSConfig: tlsConf,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if gotProto != nil {
-				*gotProto = r.Proto
+				gotProto.Store(r.Proto)
 			}
 			w.WriteHeader(http.StatusOK)
 		}),
@@ -90,7 +106,7 @@ func TestH3BackendDisabledByDefault(t *testing.T) {
 // TestH3BackendEnabled verifies that with EnableH3Backend set, a route with an
 // h3:// backend URL sends the request over HTTP/3 (QUIC).
 func TestH3BackendEnabled(t *testing.T) {
-	var gotProto string
+	var gotProto atomicString
 	addr, roots, cleanup := newH3Backend(t, &gotProto)
 	defer cleanup()
 
@@ -124,8 +140,8 @@ func TestH3BackendEnabled(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200, got %d", rsp.StatusCode)
 	}
-	if gotProto != "HTTP/3.0" {
-		t.Errorf("expected backend to receive HTTP/3.0, got %q", gotProto)
+	if got := gotProto.Load(); got != "HTTP/3.0" {
+		t.Errorf("expected backend to receive HTTP/3.0, got %q", got)
 	}
 }
 
@@ -266,7 +282,7 @@ func TestH3DialTimeoutAndLBRetry(t *testing.T) {
 	}
 	defer blackhole.Close()
 
-	var gotProto string
+	var gotProto atomicString
 	healthyAddr, roots, cleanup := newH3Backend(t, &gotProto)
 	defer cleanup()
 
@@ -308,7 +324,7 @@ func TestH3DialTimeoutAndLBRetry(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200 after LB retry on h3 backend, got %d", rsp.StatusCode)
 	}
-	if gotProto != "HTTP/3.0" {
-		t.Errorf("expected backend to receive HTTP/3.0, got %q", gotProto)
+	if got := gotProto.Load(); got != "HTTP/3.0" {
+		t.Errorf("expected backend to receive HTTP/3.0, got %q", got)
 	}
 }
