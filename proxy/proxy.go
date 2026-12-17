@@ -46,7 +46,7 @@ import (
 	"github.com/zalando/skipper/ratelimit"
 	"github.com/zalando/skipper/rfc"
 	"github.com/zalando/skipper/routing"
-	"go.opentelemetry.io/contrib/propagators/autoprop"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -537,7 +537,7 @@ type Proxy struct {
 	hostname                 string
 	onPanicSometimes         rate.Sometimes
 	cr                       *snet.CertReloader
-	baggagePropagator        propagation.TextMapPropagator
+	propagator               propagation.TextMapPropagator
 	h3Transport              *http3.Transport
 }
 
@@ -1028,6 +1028,13 @@ func WithParams(p Params) *Proxy {
 			maxUnhealthyEndpointsRatio: p.PassiveHealthCheck.MaxUnhealthyEndpointsRatio,
 		}
 	}
+	var propagator propagation.TextMapPropagator
+	if p.Tracing != nil && p.Tracing.Propagator != nil {
+		propagator = p.Tracing.Propagator
+	} else {
+		propagator = otel.GetTextMapPropagator()
+	}
+
 	return &Proxy{
 		routing:  p.Routing,
 		registry: p.EndpointRegistry,
@@ -1083,7 +1090,7 @@ func WithParams(p Params) *Proxy {
 		hostname:                 hostname,
 		onPanicSometimes:         rate.Sometimes{First: 3, Interval: 1 * time.Minute},
 		cr:                       cr,
-		baggagePropagator:        autoprop.NewTextMapPropagator(),
+		propagator:               propagator,
 		h3Transport:              h3Tr,
 	}
 }
@@ -1291,7 +1298,7 @@ func (p *Proxy) makeBackendRequest(ctx *context, requestContext stdlibcontext.Co
 		setTag(ctx.proxySpan, NetworkPeerAddressTag, u.Host)
 	p.setCommonSpanInfo(u, req, ctx.proxySpan)
 
-	p.tracing.getPropagator(p.baggagePropagator).Inject(reqCtx, propagation.HeaderCarrier(req.Header))
+	p.propagator.Inject(reqCtx, propagation.HeaderCarrier(req.Header))
 
 	req = req.WithContext(reqCtx)
 
@@ -1977,8 +1984,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.metrics.IncCounter("incoming." + r.Proto)
 	var ctx *context
 
-	propagator := p.tracing.getPropagator(p.baggagePropagator)
-	extractedCtx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	extractedCtx := p.propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 
 	ctxWithSpan, span := p.tracing.tracer.Start(
 		extractedCtx,

@@ -50,7 +50,6 @@ require (
 	github.com/yuin/gopher-lua v1.1.2
 	go.opentelemetry.io/contrib/exporters/autoexport v0.73.0
 	go.opentelemetry.io/contrib/propagators/autoprop v0.73.0
-	go.opentelemetry.io/contrib/propagators/ot v1.48.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0
@@ -273,6 +272,7 @@ require (
 	go.opentelemetry.io/contrib/propagators/aws v1.48.0 // indirect
 	go.opentelemetry.io/contrib/propagators/b3 v1.48.0 // indirect
 	go.opentelemetry.io/contrib/propagators/jaeger v1.48.0 // indirect
+	go.opentelemetry.io/contrib/propagators/ot v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0 // indirect

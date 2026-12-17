@@ -17,7 +17,7 @@ import (
 	"github.com/zalando/skipper/otel/oteltest"
 	skpotel "github.com/zalando/skipper/predicates/otel"
 	"github.com/zalando/skipper/routing"
-	ottrace "go.opentelemetry.io/contrib/propagators/ot"
+	"go.opentelemetry.io/contrib/propagators/autoprop"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	oteltracesdk "go.opentelemetry.io/otel/sdk/trace"
@@ -45,7 +45,8 @@ func TestTracingIngressSpan(t *testing.T) {
 	defer tracer.Shutdown(stdcontext.Background())
 	params := Params{
 		Tracing: &TracingParams{
-			Tracer: tracer,
+			Tracer:     tracer,
+			Propagator: propagation.TraceContext{},
 		},
 		Flags: FlagsNone,
 	}
@@ -307,7 +308,12 @@ func TestTracingProxySpan(t *testing.T) {
 
 	t.Setenv("HOSTNAME", "proxy.tracing.test")
 
-	tp, err := newTestProxyWithParams(doc, Params{Tracing: &TracingParams{Tracer: tracer}})
+	tp, err := newTestProxyWithParams(doc, Params{
+		Tracing: &TracingParams{
+			Tracer:     tracer,
+			Propagator: propagation.TraceContext{},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,6 +374,7 @@ func TestTracingProxySpanClientTracingTags(t *testing.T) {
 	tp, err := newTestProxyWithParams(doc, Params{
 		Tracing: &TracingParams{
 			Tracer:           tracer,
+			Propagator:       propagation.TraceContext{},
 			ClientTraceByTag: true,
 		},
 	})
@@ -966,7 +973,8 @@ matched:  OTelBaggage("baggage_key", "sub_key=sub_value") -> "%s";
 		defer tracer.Shutdown(stdcontext.Background())
 		tp, err := newTestProxyWithPredicatesAndParams([]routing.PredicateSpec{skpotel.NewBaggage()}, doc, Params{
 			Tracing: &TracingParams{
-				Tracer: tracer,
+				Tracer:     tracer,
+				Propagator: autoprop.NewTextMapPropagator(),
 			},
 		})
 		require.NoError(t, err)
@@ -1095,7 +1103,10 @@ func TestOTelBaggagePredicateWithOTELPropagators(t *testing.T) {
 
 			tracer := oteltest.NewTracer()
 			defer tracer.Shutdown(stdcontext.Background())
-			params := Params{Tracing: &TracingParams{Tracer: tracer}}
+			params := Params{Tracing: &TracingParams{
+				Tracer:     tracer,
+				Propagator: autoprop.NewTextMapPropagator(),
+			}}
 			code := otelBaggageResponseCode(t, params, otelBaggageDoc("baggage_key", "sub_value"), tc.setHeaders)
 			assert.Equal(t, tc.expectedResponseCode, code)
 		})
@@ -1109,17 +1120,6 @@ func TestOTelBaggagePredicateWithConfiguredPropagator(t *testing.T) {
 		setHeaders           func(h http.Header)
 		expectedResponseCode int
 	}{
-		{
-			name:       "propagator set to ottrace",
-			propagator: ottrace.OT{},
-			setHeaders: func(h http.Header) {
-				h.Set("ot-tracer-traceid", "0000000000000001")
-				h.Set("ot-tracer-spanid", "0000000000000001")
-				h.Set("ot-tracer-sampled", "true")
-				h.Set("ot-baggage-baggage_key", "sub_value")
-			},
-			expectedResponseCode: http.StatusOK,
-		},
 		{
 			name:       "propagator set to tracecontext and baggage",
 			propagator: propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}),
@@ -1224,7 +1224,10 @@ func TestOTelBaggagePredicateWithConflictingFormats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tracer := oteltest.NewTracer()
 			defer tracer.Shutdown(stdcontext.Background())
-			params := Params{Tracing: &TracingParams{Tracer: tracer}}
+			params := Params{Tracing: &TracingParams{
+				Tracer:     tracer,
+				Propagator: autoprop.NewTextMapPropagator(),
+			}}
 			code := otelBaggageResponseCode(t, params, otelBaggageDoc(tc.key, tc.value), tc.setHeaders)
 
 			wantCode := http.StatusNotFound
@@ -1273,6 +1276,50 @@ func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 	assert.NotEmpty(t, gotSpanID)
 	assert.NotEqual(t, "b7ad6b7169203331", gotSpanID,
 		"native OTel context should keep skipper's own ingress span, not the incoming traceparent's span")
+}
+
+func TestGlobalNoopPropagatorNotOverridden(t *testing.T) {
+	t.Setenv("OTEL_PROPAGATORS", "")
+
+	previous := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	t.Cleanup(func() { otel.SetTextMapPropagator(previous) })
+
+	var backendTraceparent string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backendTraceparent = r.Header.Get("traceparent")
+	}))
+	defer backend.Close()
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	doc := fmt.Sprintf(`
+matched:  OTelBaggage("baggage_key", "sub_value") -> "%s";
+fallback: * -> "%s";
+`, backend.URL, backend.URL)
+	tp, err := newTestProxyWithPredicatesAndParams([]routing.PredicateSpec{skpotel.NewBaggage()}, doc, Params{
+		Tracing: &TracingParams{Tracer: tracer},
+	})
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	req, err := http.NewRequest("GET", ps.URL+"/", nil)
+	require.NoError(t, err)
+	req.Header.Set("baggage", "baggage_key=sub_value")
+
+	rsp, err := ps.Client().Do(req)
+	require.NoError(t, err)
+	defer rsp.Body.Close()
+	io.Copy(io.Discard, rsp.Body)
+
+	assert.Empty(t, backendTraceparent, "no-op global propagator must not inject traceparent")
+	span, ok := findSpanByRouteID(tracer, "fallback")
+	require.True(t, ok, "no-op global propagator must not extract W3C baggage")
+	assert.NotNil(t, span)
 }
 
 type captureNativeOTelSpanID struct{}

@@ -27,7 +27,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	log "github.com/sirupsen/logrus"
 	"github.com/valkey-io/valkey-go"
+	"go.opentelemetry.io/contrib/propagators/autoprop"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/circuit"
@@ -2096,6 +2098,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	o.PluginDirs = append(o.PluginDirs, o.PluginDir)
 
 	var tracer trace.Tracer
+	var propagator propagation.TextMapPropagator
 
 	if o.OpenTelemetry != nil {
 		if o.OpenTelemetry.PrometheusRegisterer == nil {
@@ -2110,11 +2113,13 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		defer shutdown(context.Background())
 
 		tracer = otel.Tracer(otelTracerName)
+		propagator = otel.GetTextMapPropagator()
 		log.Info("OpenTelemetry configured")
 	} else if o.Tracer != nil {
 		tracer = o.Tracer
 	} else {
 		tracer = otel.Tracer(otelTracerName)
+		propagator = autoprop.NewTextMapPropagator()
 	}
 
 	// tee filters override with initialized tracer
@@ -2842,6 +2847,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 
 	proxyParams.Tracing = &proxy.TracingParams{
 		Tracer:             tracer,
+		Propagator:         propagator,
 		InitialSpan:        o.TracingInitialSpan,
 		ExcludeTags:        o.TracingExcludedProxyTags,
 		ClientTraceByTag:   o.TracingClientTraceByTag,

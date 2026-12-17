@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -62,7 +60,6 @@ const (
 
 type proxyTracing struct {
 	tracer                   trace.Tracer
-	propagator               propagation.TextMapPropagator
 	initialOperationName     string
 	clientTraceByTag         bool
 	disableFilterSpans       bool
@@ -92,7 +89,6 @@ func newProxyTracing(p *TracingParams) *proxyTracing {
 
 	return &proxyTracing{
 		tracer:                   p.Tracer,
-		propagator:               p.Propagator,
 		initialOperationName:     p.InitialSpan,
 		clientTraceByTag:         p.ClientTraceByTag,
 		disableFilterSpans:       p.DisableFilterSpans,
@@ -100,19 +96,6 @@ func newProxyTracing(p *TracingParams) *proxyTracing {
 		logStreamEvents:          p.LogStreamEvents,
 		excludeTags:              excludedTags,
 	}
-}
-
-func (pt *proxyTracing) getPropagator(fallback propagation.TextMapPropagator) propagation.TextMapPropagator {
-	if pt.propagator != nil {
-		return pt.propagator
-	}
-	if global := otel.GetTextMapPropagator(); len(global.Fields()) > 0 {
-		return global
-	}
-	if fallback != nil {
-		return fallback
-	}
-	return otel.GetTextMapPropagator()
 }
 
 func getTraceID(span trace.Span) string {
