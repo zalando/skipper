@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -583,12 +582,8 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 	if !store {
 		return 0, false
 	}
-	// RFC 9111 §3.5, unconditional (not mode-gated) — unless Authorization is
-	// already folded into the key (keyHeaders), in which case every request on
-	// this key already shares the same credential.
-	if req.Header.Get("Authorization") != "" && !slices.Contains(f.keyHeaders, "Authorization") && !d.public && !d.mustRevalidate {
-		return 0, false
-	}
+	// Authorization is always part of the cache key, so a credentialed response
+	// is not shared with a different credential (RFC 9111 §3.5).
 	return ttl, true
 }
 
@@ -1187,12 +1182,22 @@ func (f *cacheFilter) resolveSWR(statusCode int, directives cacheDirectives) tim
 // SHA-256 is used for uniform distribution and to satisfy the lru.go requirement
 // that keys passed to ShardedByteLRU are pre-hashed by the caller.
 // keyHeaders is an optional list of request header names whose values are folded
-// into the key, allowing per-header cache isolation (e.g. "Authorization").
+// into the key, allowing per-header cache isolation (e.g. "X-Tenant").
+// Authorization is always folded into the key: after keyHeaders, unless keyHeaders
+// already names it, so a response stored for one credential is never served to
+// another. A missing and an empty Authorization header share a key.
 func cacheKey(routeID string, r *http.Request, keyHeaders []string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\n%s://%s%s?%s", routeID, r.URL.Scheme, r.Host, r.URL.Path, r.URL.RawQuery)
+	wroteAuthorization := false
 	for _, name := range keyHeaders {
 		fmt.Fprintf(h, "\n%s: %s", name, r.Header.Get(name))
+		if http.CanonicalHeaderKey(name) == "Authorization" {
+			wroteAuthorization = true
+		}
+	}
+	if !wroteAuthorization {
+		fmt.Fprintf(h, "\nAuthorization: %s", r.Header.Get("Authorization"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

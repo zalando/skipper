@@ -4327,17 +4327,21 @@ matching the same key. It has no awareness of other filters in the chain.
   public CMS content, unauthenticated APIs, static assets.
 * **Do not use on routes that return user-specific data or set user-scoped
   cookies** — those responses will be served to other users.
-* **`Authorization` is not in the key by default.** Responses are stored and
-  served without regard to caller identity. To isolate per-user responses, use
-  `cache("Authorization")` in RFC mode, or add `Authorization` to the 5-arg
-  `keyHeaders` form in force mode; without it, a response stored for one user
-  will be served to all others on the same path. Note: if the request carries
-  an `Authorization` header and the upstream does not respond with
-  `Cache-Control: public` or `must-revalidate`, the response is not stored
-  (RFC 9111 §3.5) — this guard is unconditional, not RFC-mode-only, unless
-  `Authorization` is already in `keyHeaders`. Use force mode, add `Authorization`
-  to `keyHeaders`, or ensure the upstream sets `Cache-Control: public` if you
-  want authenticated responses cached.
+* **`Authorization` is always part of the cache key.** A response stored for
+  one credential is not served to a different credential, including a request
+  with no `Authorization` header. A missing and an empty `Authorization`
+  header share a key. `keyHeaders` may still name `Authorization`; it is not
+  hashed twice, and the keys of routes that already name it do not change.
+  Because the key isolates credentials, a response to a request carrying
+  `Authorization` is stored without requiring `Cache-Control: public` or
+  `must-revalidate`; in RFC mode `private` and `no-store` still prevent
+  storing. An unsafe request (for example `POST`) invalidates only the entry
+  of its own credential. Other headers that carry identity, such as `Cookie`,
+  are not keyed unless named in `keyHeaders`.
+* **Upgrading changes cache keys.** Adding `Authorization` to the key changes
+  every key that did not already name it in `keyHeaders`, so the cache starts
+  cold after the rollout (L1 and any shared L2); expect a one-off burst of
+  upstream fetches.
 * **`Cache-Control: private` is ignored in force mode.** Audit the upstream
   response before enabling force mode on any authenticated route.
 * **Coalescing safety.** Concurrent cold-miss requests to the same key share a
