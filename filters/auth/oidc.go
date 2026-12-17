@@ -276,10 +276,10 @@ func (s *tokenOidcSpec) newProvider(ctx context.Context, issuerURL string) (*oid
 	}
 
 	cfg, err := s.options.OpenIDConfigCache.get(issuerURL, TokenintrospectionOptions{
-		Timeout:                     s.options.DiscoveryTimeout,
-		MaxIdleConns:                s.options.MaxIdleConns,
-		Tracer:                      s.options.Tracer,
-		OpenTracingClientTraceByTag: s.options.OpenTracingClientTraceByTag,
+		Timeout:                 s.options.DiscoveryTimeout,
+		MaxIdleConns:            s.options.MaxIdleConns,
+		Tracer:                  s.options.Tracer,
+		TracingClientTraceByTag: s.options.TracingClientTraceByTag,
 	})
 	if err != nil {
 		return nil, err
