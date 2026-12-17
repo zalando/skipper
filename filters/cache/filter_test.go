@@ -1014,23 +1014,23 @@ func TestCacheFilter_Vary_Isolation(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/vary"
 
 	ctxEN := newCtx("GET", url, "")
-	ctxEN.FRequest.Header.Set("Accept-Language", "en-US")
+	ctxEN.FRequest.Header.Set("Accept-Encoding", "gzip")
 	f.Request(ctxEN)
 	rspEN := upstreamResponseCC(http.StatusOK, `{"lang":"en-US"}`, "max-age=300")
-	rspEN.Header.Set("Vary", "Accept-Language")
+	rspEN.Header.Set("Vary", "Accept-Encoding")
 	ctxEN.FResponse = rspEN
 	f.Response(ctxEN)
 
 	ctxDE := newCtx("GET", url, "")
-	ctxDE.FRequest.Header.Set("Accept-Language", "de-DE")
+	ctxDE.FRequest.Header.Set("Accept-Encoding", "identity")
 	f.Request(ctxDE)
 	rspDE := upstreamResponseCC(http.StatusOK, `{"lang":"de-DE"}`, "max-age=300")
-	rspDE.Header.Set("Vary", "Accept-Language")
+	rspDE.Header.Set("Vary", "Accept-Encoding")
 	ctxDE.FResponse = rspDE
 	f.Response(ctxDE)
 
 	hitEN := newCtx("GET", url, "")
-	hitEN.FRequest.Header.Set("Accept-Language", "en-US")
+	hitEN.FRequest.Header.Set("Accept-Encoding", "gzip")
 	f.Request(hitEN)
 	if !hitEN.FServed {
 		t.Fatal("expected HIT for en-US")
@@ -1041,7 +1041,7 @@ func TestCacheFilter_Vary_Isolation(t *testing.T) {
 	}
 
 	hitDE := newCtx("GET", url, "")
-	hitDE.FRequest.Header.Set("Accept-Language", "de-DE")
+	hitDE.FRequest.Header.Set("Accept-Encoding", "identity")
 	f.Request(hitDE)
 	if !hitDE.FServed {
 		t.Fatal("expected HIT for de-DE")
@@ -3849,7 +3849,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 	f := created.(*cacheFilter)
 
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-	rsp.Header.Set("Vary", "Accept-Language")
+	rsp.Header.Set("Vary", "Accept-Encoding")
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	url := "http://example.com/vary-sentinel-test"
@@ -3857,7 +3857,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 
 	// Cold miss: stores the entry AND the Vary sentinel (response carries Vary).
 	ctx1 := newCtxWithRoute(http.MethodGet, url, "", "route1")
-	ctx1.FRequest.Header.Set("Accept-Language", "en-US")
+	ctx1.FRequest.Header.Set("Accept-Encoding", "gzip")
 	f.Request(ctx1)
 
 	// Each of these repeats first reads the Vary sentinel via GetSilent (must
@@ -3865,7 +3865,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 	// exactly one l1_hit or l2_hit each).
 	for i := 0; i < repeats; i++ {
 		ctx := newCtxWithRoute(http.MethodGet, url, "", "route1")
-		ctx.FRequest.Header.Set("Accept-Language", "en-US")
+		ctx.FRequest.Header.Set("Accept-Encoding", "gzip")
 		f.Request(ctx)
 		if ctx.FResponse == nil {
 			t.Fatalf("repeat %d: expected a HIT, got no response", i)
@@ -4332,11 +4332,11 @@ func TestCacheFilter_Response_VarySentinelSetError(t *testing.T) {
 	f.storage = &failingSetStorage{f.storage}
 
 	ctx := newCtx("GET", newLocalBackend(t)+"/vary-set-err", "")
-	ctx.FRequest.Header.Set("Accept-Language", "en-US")
+	ctx.FRequest.Header.Set("Accept-Encoding", "gzip")
 	f.Request(ctx)
 
 	rsp := upstreamResponseCC(http.StatusOK, `{"lang":"en"}`, "max-age=300")
-	rsp.Header.Set("Vary", "Accept-Language")
+	rsp.Header.Set("Vary", "Accept-Encoding")
 	ctx.FResponse = rsp
 	f.Response(ctx) // must not panic; vary sentinel Set will fail
 
@@ -5381,13 +5381,11 @@ func TestCacheFilter_Coalesce_VaryMismatch_IndependentFetch(t *testing.T) {
 	if got := fetchCount.Load(); got < 2 {
 		t.Fatalf("expected at least 2 fetches (Vary-mismatched sessions can never share), got %d", got)
 	}
-	// Only the leader's session group shares for free; the losing group's bypass
-	// fetches aren't coalesced with each other (bypass has no singleflight of its
-	// own), so worst case is 1 (leader) + perSession (losing group). This bounds
-	// safety, not efficiency for the losing group — inherent to one coalesce()
-	// key per burst.
-	if got := fetchCount.Load(); got > perSession+2 {
-		t.Fatalf("expected at most one session's worth of independent fetches plus the leader's, got %d", got)
+	// X-Session-Id is outside keyHeaders and the Vary allow-list, so the
+	// response is not shared with any follower. Worst case is one fetch per
+	// waiter.
+	if got := fetchCount.Load(); got > int64(2*perSession) {
+		t.Fatalf("expected at most one fetch per waiter, got %d", got)
 	}
 	mockMetrics.WithCounters(func(counters map[string]int64) {
 		if got, want := counters["cache.coalesce_bypass"], fetchCount.Load()-1; got != want {
