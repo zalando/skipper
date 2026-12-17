@@ -238,6 +238,35 @@ for which it needs a secret key. This key is in a file which can be rotated peri
 because it is reread by Skipper. The path to this file must be passed with the flag
 `-oidc-secrets-file` when Skipper is started.
 
+### Cookie domain and DNS pattern
+
+By default, Skipper's OpenID Connect (`oauthOidc*`) filters strip one subdomain from
+the request host when setting the session cookie `Domain` attribute (`SubdomainsToRemove`
+/ `-oidc-cookie-remove-subdomains` defaults to `1`, as long as at least two domain
+labels remain). That lets multiple applications under the same parent domain share
+SSO (for example, `a.example.org` and `b.example.org` share `example.org`).
+
+When deploying multiple environments, place the application before the environment
+in your DNS names:
+
+```text
+applications.dev.example.com
+applications.test.example.com
+applications.example.com
+```
+
+With one subdomain removed, `*.dev.example.com` apps get cookie domain `dev.example.com`
+(SSO within `dev`) and `*.test.example.com` apps get `test.example.com` (isolated from `dev`).
+
+Avoid putting the environment as the leftmost label (`dev.applications.example.com`,
+`test.applications.example.com`): both resolve to the same `applications.example.com`
+cookie domain, so browsers send cookies from both environments on every request and can
+hit `400 Bad Request` (`Request Header Or Cookie Too Large`) errors.
+
+If you cannot change an existing DNS naming scheme, pass `0` for `SubdomainsToRemove`
+(or start Skipper with `-oidc-cookie-remove-subdomains="0"`) to scope cookies to the
+exact request hostname instead of the parent domain.
+
 ### AuthZ and access control
 
 Authorization validation and access control is available by means of a subsequent filter [oidcClaimsQuery](../reference/filters.md#oidcclaimsquery). It inspects the ID token, which exists after a successful `oauthOidc*` filter step, and validates the defined query with the request path.
@@ -298,6 +327,10 @@ Please note that it is not currently possible to use multiple OAuth2 providers w
 The cookie set by the `oauthGrant()` filter contains the OAuth2 access and refresh tokens in
 encrypted form. This means Skipper does not need to persist any session information about users,
 while also not exposing the tokens to users.
+
+Like the OpenID Connect filters, `oauthGrant()` defaults `-oauth2-token-cookie-remove-subdomains`
+to `1`, so follow the same [cookie domain and DNS pattern](#cookie-domain-and-dns-pattern)
+(or set `-oauth2-token-cookie-remove-subdomains=0` to keep cookies bound to the exact hostname).
 
 ### Token refresh
 

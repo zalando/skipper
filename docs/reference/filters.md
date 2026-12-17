@@ -2198,7 +2198,7 @@ Skipper arguments:
 | `-oauth2-auth-url-parameters` | no | any additional URL query parameters to set for the OAuth2 provider's authorize and token endpoint calls. Example: `-oauth2-auth-url-parameters=key1=foo,key2=bar`                                                    |
 | `-oauth2-callback-path` | no | path of the Skipper route containing the `grantCallback()` filter for accepting an authorization code and using it to get an access token. Example: `-oauth2-callback-path=/oauth/callback`                          |
 | `-oauth2-token-cookie-name` | no | the name of the cookie where the access tokens should be stored in encrypted form. Default: `oauth-grant`. Example: `-oauth2-token-cookie-name=SESSION`                                                              |
-| `-oauth2-token-cookie-remove-subdomains` | no | the number of subdomains to remove from the callback request hostname to obtain token cookie domain. Default: `1`. Example: `-oauth2-token-cookie-remove-subdomains=0`                                               |
+| `-oauth2-token-cookie-remove-subdomains` | no | the number of subdomains to remove from the callback request hostname to obtain token cookie domain (see [cookie domain and DNS pattern](../tutorials/auth.md#cookie-domain-and-dns-pattern)). Default: `1`. Example: `-oauth2-token-cookie-remove-subdomains=0` |
 | `-oauth2-grant-insecure` | no | omits `Secure` attribute of the token cookie and uses `http` scheme for callback url. Default: `false`                                                                                                               |
 
 #### grantCallback
@@ -2272,6 +2272,9 @@ To enable OpenID Connect filters use `-oidc-secrets-file` command line flag.
 The `oauthOidc*` filters share successful OpenID discovery documents through the
 same cache as [jwtValidation](#jwtvalidation) and the token introspection
 filters (see [Tokenintrospection](#tokenintrospection)).
+
+See [cookie domain and DNS pattern](../tutorials/auth.md#cookie-domain-and-dns-pattern) for how
+`SubdomainsToRemove` / `-oidc-cookie-remove-subdomains` interacts with multi-environment DNS names and SSO.
 
 #### oauthOidcUserInfo
 
