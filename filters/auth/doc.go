@@ -225,9 +225,9 @@ OpenID discovery caching is enabled by default in Skipper. The jwtValidation, to
 introspection and oauthOidc* filters reuse successful discovery documents. The cache is
 cleared once an hour. Cached documents can allow route updates during an issuer
 outage; after a clear, discovery must succeed again.
-Failed discoveries are remembered for one dataclient poll interval
+Failed discoveries are remembered for half the dataclient poll interval
 (-source-poll-timeout), such that many routes using the same unavailable issuer
-do not each wait for the discovery timeout, and the next poll tries again.
+do not each wait for the discovery timeout, so the next poll tries again.
 
 For library use, create a cache with NewOpenIDConfigCache and pass it through
 TokenintrospectionOptions.OpenIDConfigCache or OidcOptions.OpenIDConfigCache. A nil

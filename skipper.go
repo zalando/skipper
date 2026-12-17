@@ -2244,8 +2244,10 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		o.SourcePollTimeout = defaultSourcePollTimeout
 	}
 
-	// failed OIDC discovery is retried by the next dataclient poll
-	openIDConfigCache := auth.NewOpenIDConfigCacheWithErrorTTL(o.SourcePollTimeout)
+	// Cache failed OIDC discovery for half the poll interval. A full interval
+	// would race the next poll (the error is recorded some time into a load),
+	// so half makes sure the next poll finds the entry expired and retries.
+	openIDConfigCache := auth.NewOpenIDConfigCacheWithErrorTTL(o.SourcePollTimeout / 2)
 	defer openIDConfigCache.Close()
 
 	tio := auth.TokenintrospectionOptions{
