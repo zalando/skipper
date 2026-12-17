@@ -5,26 +5,27 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
 // newH2cBackend starts an h2c (HTTP/2 cleartext) backend server.
 // It records the incoming request protocol and serves a 200 response.
-func newH2cBackend(t *testing.T, gotProto *string) *httptest.Server {
+func newH2cBackend(t *testing.T, gotProto *atomicString) *httptest.Server {
 	t.Helper()
 	return newH2cBackendWithTLSCheck(t, gotProto, nil)
 }
 
 // newH2cBackendWithTLSCheck starts an h2c backend that additionally records
 // whether the request arrived over TLS. gotTLS is set to true if r.TLS != nil.
-func newH2cBackendWithTLSCheck(t *testing.T, gotProto *string, gotTLS *bool) *httptest.Server {
+func newH2cBackendWithTLSCheck(t *testing.T, gotProto *atomicString, gotTLS *atomic.Bool) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if gotProto != nil {
-			*gotProto = r.Proto
+			gotProto.Store(r.Proto)
 		}
 		if gotTLS != nil {
-			*gotTLS = r.TLS != nil
+			gotTLS.Store(r.TLS != nil)
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -39,7 +40,7 @@ func newH2cBackendWithTLSCheck(t *testing.T, gotProto *string, gotTLS *bool) *ht
 // TestH2CBackendDisabledByDefault verifies that without EnableH2CBackend, an h2c://
 // route falls through to the default HTTP/1.1 transport.
 func TestH2CBackendDisabledByDefault(t *testing.T) {
-	var gotProto string
+	var gotProto atomicString
 	backend := newH2cBackend(t, &gotProto)
 
 	h2cURL := "h2c" + backend.URL[len("http"):]
@@ -68,8 +69,8 @@ func TestH2CBackendDisabledByDefault(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200, got %d", rsp.StatusCode)
 	}
-	if gotProto != "HTTP/1.1" {
-		t.Errorf("expected HTTP/1.1 fallback, got %q", gotProto)
+	if got := gotProto.Load(); got != "HTTP/1.1" {
+		t.Errorf("expected HTTP/1.1 fallback, got %q", got)
 	}
 }
 
@@ -94,7 +95,7 @@ func TestH2cProxy(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotProto string
+			var gotProto atomicString
 			backend := newH2cBackend(t, &gotProto)
 
 			backendURL := backend.URL
@@ -123,8 +124,8 @@ func TestH2cProxy(t *testing.T) {
 			if rsp.StatusCode != http.StatusOK {
 				t.Errorf("expected 200, got %d", rsp.StatusCode)
 			}
-			if gotProto != tt.wantProto {
-				t.Errorf("expected backend to receive %q, got %q", tt.wantProto, gotProto)
+			if got := gotProto.Load(); got != tt.wantProto {
+				t.Errorf("expected backend to receive %q, got %q", tt.wantProto, got)
 			}
 		})
 	}
@@ -133,7 +134,7 @@ func TestH2cProxy(t *testing.T) {
 // TestH2cScheme_LBEndpointUsesH2cTransport verifies that LB endpoints with h2c://
 // scheme reach the backend via HTTP/2 cleartext when EnableH2CBackend is set.
 func TestH2cScheme_LBEndpointUsesH2cTransport(t *testing.T) {
-	var gotProto string
+	var gotProto atomicString
 	backend := newH2cBackend(t, &gotProto)
 
 	h2cURL := "h2c" + backend.URL[len("http"):]
@@ -159,8 +160,8 @@ func TestH2cScheme_LBEndpointUsesH2cTransport(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200, got %d", rsp.StatusCode)
 	}
-	if gotProto != "HTTP/2.0" {
-		t.Errorf("expected backend to receive HTTP/2.0, got %q", gotProto)
+	if got := gotProto.Load(); got != "HTTP/2.0" {
+		t.Errorf("expected backend to receive HTTP/2.0, got %q", got)
 	}
 }
 
@@ -206,12 +207,12 @@ func TestH2cServer_H2cTransportConfigured(t *testing.T) {
 //
 // This test is expected to FAIL until the bug is fixed.
 func TestH2CAndH2BothEnabled_SharedTLSConfigBug(t *testing.T) {
-	var h2cProto string
-	var h2cTLS bool
+	var h2cProto atomicString
+	var h2cTLS atomic.Bool
 	h2cBackend := newH2cBackendWithTLSCheck(t, &h2cProto, &h2cTLS)
 	h2cURL := "h2c" + h2cBackend.URL[len("http"):]
 
-	var h2Proto string
+	var h2Proto atomicString
 	h2Backend := newH2Backend(t, &h2Proto)
 	h2URL := "h2" + h2Backend.URL[len("https"):]
 
@@ -261,8 +262,8 @@ func TestH2CAndH2BothEnabled_SharedTLSConfigBug(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("h2: expected 200, got %d", rsp.StatusCode)
 	}
-	if h2Proto != "HTTP/2.0" {
-		t.Errorf("h2: expected HTTP/2.0, got %q", h2Proto)
+	if got := h2Proto.Load(); got != "HTTP/2.0" {
+		t.Errorf("h2: expected HTTP/2.0, got %q", got)
 	}
 
 	// Send the h2c request after h2Tr has initialised. If the TLS configs are
@@ -276,10 +277,10 @@ func TestH2CAndH2BothEnabled_SharedTLSConfigBug(t *testing.T) {
 	if rsp.StatusCode != http.StatusOK {
 		t.Errorf("h2c: expected 200, got %d", rsp.StatusCode)
 	}
-	if h2cProto != "HTTP/2.0" {
-		t.Errorf("h2c: expected HTTP/2.0, got %q", h2cProto)
+	if got := h2cProto.Load(); got != "HTTP/2.0" {
+		t.Errorf("h2c: expected HTTP/2.0, got %q", got)
 	}
-	if h2cTLS {
+	if h2cTLS.Load() {
 		t.Error("h2c: backend received a TLS request — h2c must use cleartext (shared TLS config bug)")
 	}
 }
