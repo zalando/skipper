@@ -4259,10 +4259,9 @@ recommended way to use RFC mode on authenticated routes.
 
 Stale-while-revalidate (SWR): a stale entry within the SWR window is served
 immediately while a background fetch refreshes the entry. Concurrent cold-miss
-requests for the same key are coalesced into a single upstream fetch when it's
-safe to share the result; see "Coalescing safety" below for when it isn't. The
-SWR window's source depends on the mode: in force mode it's the
-operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
+requests for the same key are currently not coalesced: each one is forwarded
+to the backend. The SWR window's source depends on the mode: in force mode it's
+the operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
 own [`stale-while-revalidate`](https://www.rfc-editor.org/rfc/rfc5861#section-3)
 `Cache-Control` directive — if the upstream never sends that directive, RFC-mode
 entries have no SWR window and simply expire at TTL. The background fetch is
@@ -4364,22 +4363,6 @@ matching the same key. It has no awareness of other filters in the chain.
   want authenticated responses cached.
 * **`Cache-Control: private` is ignored in force mode.** Audit the upstream
   response before enabling force mode on any authenticated route.
-* **Coalescing safety.** Concurrent cold-miss requests to the same key share a
-  single upstream fetch only when it's safe to reuse: safe means the response
-  is one `storeDecision` would also persist for later requests — not just the
-  `private`/`no-store`/`Authorization` cases named above, but any response
-  that isn't storeable for any reason (e.g. no explicit freshness directive
-  and nothing to derive a heuristic TTL from). A request may still reuse an
-  unsafe response if its identity is already proven to match: either
-  `keyHeaders` puts every request on this key under the same values (only as
-  reliable as the operator's own `keyHeaders` choice — a header left out of
-  it isn't covered), or the response's own `Vary` header names a dimension
-  both requests match on exactly. Otherwise each request fetches
-  independently, and independent fetches aren't coalesced with each other
-  either — so "coalesced into a single upstream fetch" (above) is not an
-  absolute guarantee: a burst of N concurrent requests that all turn out
-  unsafe to share can produce up to N fetches for the same key, not just one
-  extra.
 
 !!! note
     `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): stale entries
