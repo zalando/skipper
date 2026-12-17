@@ -2195,6 +2195,7 @@ Skipper arguments:
 | `-credentials-update-interval` | no | the time interval for updating client id and client secret from files. Example: `-credentials-update-interval=30s`                                                                                                   |
 | `-oauth2-access-token-header-name` | no | the name of the request header where the user's bearer token should be set. Example: `-oauth2-access-token-header-name=X-Grant-Authorization`                                                                        |
 | `-oauth2-grant-tokeninfo-keys` | no | comma separated list of keys to preserve in OAuth2 Grant Flow tokeninfo. Default: empty, preserves all tokeninfo keys. Example: `-oauth2-grant-tokeninfo-keys=scope,realm,expires_in`                                |
+| `-oauth2-tokeninfo-subject-key` | no | key name of the OAuth2 subject ID in the tokeninfo JSON response (for example `sub` for OpenID Connect `/userinfo` endpoints, or `username`). Default: `uid`. Example: `-oauth2-tokeninfo-subject-key=sub`             |
 | `-oauth2-auth-url-parameters` | no | any additional URL query parameters to set for the OAuth2 provider's authorize and token endpoint calls. Example: `-oauth2-auth-url-parameters=key1=foo,key2=bar`                                                    |
 | `-oauth2-callback-path` | no | path of the Skipper route containing the `grantCallback()` filter for accepting an authorization code and using it to get an access token. Example: `-oauth2-callback-path=/oauth/callback`                          |
 | `-oauth2-token-cookie-name` | no | the name of the cookie where the access tokens should be stored in encrypted form. Default: `oauth-grant`. Example: `-oauth2-token-cookie-name=SESSION`                                                              |
@@ -2263,7 +2264,7 @@ Skipper arguments:
 
 | Argument | Required? | Description |
 | -------- | --------- | ----------- |
-| `-oauth2-tokeninfo-subject-key` | **yes** | the key of the attribute containing the OAuth2 subject ID in the OAuth2 provider's tokeninfo JSON payload. Default: `uid`. Example: `-oauth2-tokeninfo-subject-key=sub` |
+| `-oauth2-tokeninfo-subject-key` | no | the key of the attribute containing the OAuth2 subject ID in the OAuth2 provider's tokeninfo JSON payload (for example `sub` for OpenID Connect `/userinfo` endpoints). Default: `uid`. Example: `-oauth2-tokeninfo-subject-key=sub` |
 
 ### OpenID Connect
 

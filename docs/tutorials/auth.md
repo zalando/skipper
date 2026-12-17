@@ -373,6 +373,10 @@ skipper -enable-oauth2-grant-flow \
 The `-oauth2-revoke-token-url` is optional, and should be supplied if you plan
 to use the [grantLogout](../reference/filters.md#grantlogout) filter to revoke tokens.
 
+By default, `oauthGrant()` expects a `uid` claim in the tokeninfo JSON payload. If your
+provider's tokeninfo or `/userinfo` endpoint uses another claim for the subject ID (such as
+`sub` or `username`), set `-oauth2-tokeninfo-subject-key` accordingly.
+
 You can configure the `oauthGrant()` filter further for your needs. See the
 [oauthGrant](../reference/filters.md#oauthgrant) filter reference for more details.
 
