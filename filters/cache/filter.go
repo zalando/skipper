@@ -412,6 +412,12 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	if behavior == methodBypass {
 		return
 	}
+	// Client validators are answered by the origin: do not serve a cached 304
+	// and do not store the conditional response. Return before the cache key is
+	// set so nothing is stored.
+	if behavior == methodCacheable && hasClientValidator(ctx.Request()) {
+		return
+	}
 
 	// Key is built from the already-filtered request: mutations by earlier filters
 	// (e.g. header stripping by auth) are intentionally reflected in the cache key.
@@ -1257,6 +1263,12 @@ func setAgeHeader(rsp *http.Response, entry *Entry, now time.Time) {
 		age = elapsed
 	}
 	rsp.Header.Set("Age", strconv.FormatInt(age, 10))
+}
+
+// hasClientValidator reports whether req carries a client conditional
+// validator that the origin must answer.
+func hasClientValidator(req *http.Request) bool {
+	return req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != ""
 }
 
 // evaluateConditionals checks client If-None-Match / If-Modified-Since against
