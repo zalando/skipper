@@ -537,7 +537,7 @@ Skipper enables the dedicated Prometheus cache collectors when the `cache` filte
 
 When the cache filter is active, the following labeled metrics are exposed:
 
-- `skipper_cache_result_total{result="...", code_class="2xx|4xx|5xx|other|n/a"}` - Counter for cache-related outcomes by result type and HTTP status code class. `result` covers the same outcomes as the flat `skipper_custom_total{key="cache.*"}` counters below — `hit`, `miss`, `stale`, `storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, and, when an L2 (Valkey) store is configured, `l1_hit`, `l2_hit`, `l2_miss`, `l2_get_error`, `l2_set_fallback`. `code_class` is only meaningful for outcomes with a cached response in hand (`hit`, `miss`, `stale`, `l1_hit`, `l2_hit`, `l2_set_fallback`); for outcomes with no response to classify (`storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, `l2_miss`, `l2_get_error`) it is the literal string `n/a`. A rising `hit`/`4xx` or `hit`/`5xx` series indicates the cache is serving an error response as a hit — investigate the upstream response and cache-control directives for that route. Cardinality is bounded by the number of distinct (result, code_class) pairs actually emitted.
+- `skipper_cache_result_total{result="...", code_class="2xx|4xx|5xx|other|n/a"}` - Counter for cache-related outcomes by result type and HTTP status code class. `result` covers the same outcomes as the flat `skipper_custom_total{key="cache.*"}` counters below — `hit`, `miss`, `stale`, `storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, and, when an L2 (Valkey) store is configured, `l1_hit`, `l1_error_serve`, `l2_hit`, `l2_miss`, `l2_get_error`, `l2_set_fallback`. `code_class` is only meaningful for outcomes with a cached response in hand (`hit`, `miss`, `stale`, `l1_hit`, `l1_error_serve`, `l2_hit`, `l2_set_fallback`); for outcomes with no response to classify (`storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, `l2_miss`, `l2_get_error`) it is the literal string `n/a`. A rising `hit`/`4xx` or `hit`/`5xx` series indicates the cache is serving an error response as a hit — investigate the upstream response and cache-control directives for that route. Cardinality is bounded by the number of distinct (result, code_class) pairs actually emitted.
 - `skipper_cache_lru_bytes{route="..."}` - Gauge for per-route LRU (L1) cache storage consumption in bytes, updated on every hit, miss, and stale serve. Cardinality bounded by the number of distinct routes.
 - The flat-key counters `skipper_custom_total{key="cache.hit"}`, `cache.miss`, `cache.stale`, and the rest of the `cache.*` keys above are the primary, directly-emitted metrics — `skipper_cache_result_total`/`skipper_cache_lru_bytes` are an additional labeled breakdown of the same underlying events, not a replacement for them.
 
@@ -2318,20 +2318,22 @@ L1 first and an L1 hit returns without contacting L2 cache. Without `--enable-l2
 configured ring is not used by the `cache()` filter, which uses L1 exclusively.
 
 On every successful L2 write the entry is also written to L1
-(write-through) with a TTL of `min(--cache-l1-ttl, entry.TTL)`. On a L2
-read hit, L1 is warmed with `min(--cache-l1-ttl, remaining freshness)` —
-remaining freshness (`entry.TTL - age`) is used rather than the original TTL to
-prevent L1 from serving the entry beyond L2's actual expiry. The default is
-60 seconds, bounding how long Skipper serves a locally-cached entry before
-re-consulting L2. Set `--cache-l1-ttl=0` to disable L1 warming and
-restore write-around behaviour. Note: on L2 write errors (`l2_set_fallback`), L1
-is always used as a fallback regardless of `--cache-l1-ttl`; L2 read errors
-(`l2_get_error`) are treated as cache misses.
+(write-through). Warming, on L2 write or L2 read hit, keeps the original creation
+time, TTL, stale-while-revalidate and stale-if-error, so the local copy cannot
+outlive the L2 entry. Skipper serves that copy without consulting L2 only until
+`min(--cache-l1-ttl, remaining freshness)` and only while the entry is fresh. The
+default is 60 seconds, bounding how long Skipper serves a locally-cached entry
+before re-consulting L2. Entries that are only inside stale-if-error are not
+warmed. Set `--cache-l1-ttl=0` to disable L1 warming and restore write-around
+behaviour. Note: on L2 write errors (`l2_set_fallback`), L1 is always used as a
+fallback regardless of `--cache-l1-ttl`. On L2 read errors (`l2_get_error`), a
+local copy still inside stale-if-error is served and counted as
+`l1_error_serve`; without one the request is a cache miss.
 
 When an upstream responds successfully to an unsafe method (`POST`, `PUT`, `DELETE`, `PATCH`),
 the filter removes the cached entry for that URL from both L2 and the local L1.
 Only the local process's L1 is cleared — other Skipper processes in the fleet retain their
-own L1 copies until each entry's warmed TTL (bounded by `--cache-l1-ttl`) expires naturally.
+own L1 copies until each entry's local-serve deadline (bounded by `--cache-l1-ttl`) passes.
 Set `--cache-l1-ttl` accordingly to bound the stale window after an invalidation.
 
 There is no out-of-band operator invalidation API. To clear the cache outside the normal
@@ -2376,9 +2378,9 @@ flowchart TD
     E -->|write back: Set warms L2 + L1<br/>min TTL: cache-l1-ttl vs entry.TTL| S
 ```
 
-**Write path:** successful L2 Set warms L1 with min(--cache-l1-ttl, entry.TTL) (default 60s). L2 Get hit warms L1 with min(--cache-l1-ttl, remaining freshness). L1 is also populated on L2 Set errors (fallback). Set --cache-l1-ttl=0 for write-around.
+**Write path:** successful L2 Set and L2 Get hit warm L1 with the entry's original freshness; the copy is served without L2 until min(--cache-l1-ttl, remaining freshness) (default 60s). L1 is also populated on L2 Set errors (fallback). Set --cache-l1-ttl=0 for write-around.
 
-**Read path:** L1 checked first. Fresh L1 hit → returns immediately (increments `cache.l1_hit`), no L2 call. Stale L1 hit (past TTL but within the stale retention window) → falls through to L2 without incrementing `cache.l1_hit`. L1 miss → L2. L2 hit → increments `cache.l2_hit`, warms L1 with `min(--cache-l1-ttl, remaining freshness)` when `--cache-l1-ttl > 0`, returns entry. L2 miss (nil) → cold miss (increments `cache.l2_miss`). L2 error → increments `cache.l2_get_error`, treated as a cold miss.
+**Read path:** L1 checked first. Fresh L1 hit → returns immediately (increments `cache.l1_hit`), no L2 call. L1 copy past its local-serve deadline or past TTL → falls through to L2 without incrementing `cache.l1_hit`. L1 miss → L2. L2 hit → increments `cache.l2_hit`, warms L1 with `min(--cache-l1-ttl, remaining freshness)` when `--cache-l1-ttl > 0`, returns entry. L2 miss (nil) → cold miss (increments `cache.l2_miss`). L2 error → increments `cache.l2_get_error`; a local copy still inside stale-if-error is served (increments `cache.l1_error_serve`), otherwise treated as a cold miss.
 
 ### Metrics
 
@@ -2427,7 +2429,8 @@ flowchart TD
 
 - `cache.l1_hit`: Counter, L1 hits that bypassed L2
 - `cache.l2_miss`: Counter, L2 misses that proceeded to an upstream fetch
-- `cache.l2_get_error`: Counter, L2 Get errors — request treated as a cache miss, fetched from origin
+- `cache.l2_get_error`: Counter, L2 Get errors — served from L1 when a local copy is inside stale-if-error (see `cache.l1_error_serve`), otherwise treated as a cache miss and fetched from origin
+- `cache.l1_error_serve`: Counter, L2 Get errors answered from an L1 copy inside stale-if-error
 - `cache.l2_set_fallback`: Counter, L2 Set errors — entry written to L1 only (not L2)
 - `cache.l2_hit`: Counter, successful L2 Get (entry returned from L2); L1 is warmed as a side-effect when `--cache-l1-ttl > 0`
 - `cache.l2_get_duration`: Histogram, time of the underlying Valkey/Redis `Get` round-trip, on every call (hit, miss, or error) — including internal lookups like the Vary-sentinel check
