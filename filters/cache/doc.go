@@ -25,4 +25,7 @@
 // requests that waited for it get the same copy. The stored copy is kept: a
 // failure, a truncated body or a 304 never overwrites it. Responses that the
 // proxy built itself are never stored.
+//
+// The cache sends no requests of its own: there is no background revalidation,
+// no loopback through the listener and no HTTP client.
 package cache

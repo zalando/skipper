@@ -19,8 +19,9 @@ type Entry struct {
 	CreatedAt time.Time
 	// TTL is the freshness lifetime of the entry.
 	TTL time.Duration
-	// StaleWhileRevalidate is the window after TTL expiry during which a stale
-	// response may be served while a background revalidation is in flight.
+	// StaleWhileRevalidate is the window after TTL expiry during which the entry
+	// is kept in storage, in addition to StaleIfError (see resolveSWR). An
+	// expired entry is a miss; the window is no longer served without a refresh.
 	StaleWhileRevalidate time.Duration
 	// ETag is the entity tag from the upstream response, used for conditional
 	// revalidation (If-None-Match).

@@ -19,10 +19,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
-	skpnet "github.com/zalando/skipper/net"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -35,31 +33,20 @@ const (
 	stateBagRequestTime = "cache:request-time"
 	stateBagNoStore     = "cache:no-store"
 
-	// revalidateHeader is set on background revalidation requests so the cache
-	// filter skips the cache lookup and lets the response populate a fresh entry.
-	revalidateHeader = "X-Cache-Revalidate"
-
 	// X-Cache-Status header values.
 	cacheStatusHeader = "X-Cache-Status"
 	cacheStatusHit    = "HIT"
 	cacheStatusMiss   = "MISS"
 	cacheStatusStale  = "STALE"
-
-	// revalQueueSize is the capacity of the shared revalidation job queue.
-	// Sized to absorb short bursts; jobs are dropped (with reval_dropped metric)
-	// if the worker cannot keep up.
-	revalQueueSize = 256
 )
 
 // Options configures the cache filter.
 type Options struct {
-	MaxBytes   int64            // maximum number of bytes the in-process LRU (L1) is allowed to hold across all cached entries
-	ListenAddr string           // Skipper's own address; revalidation requests loop back through it so the full filter chain runs
-	NetOpts    skpnet.Options   // HTTP client options for background worker that re-fetches stale entries from origin
-	L2Client   L2Client         // optional L2 cache; nil = in-process LRU only
-	IsNoL2Err  func(error) bool // returns true if no L2Client error
-	L1TTL      time.Duration    // max TTL for write-through L1 warming; 0 = write-around
-	Metrics    metrics.Metrics  // nil defaults to metrics.Default
+	MaxBytes  int64            // maximum number of bytes the in-process LRU (L1) is allowed to hold across all cached entries
+	L2Client  L2Client         // optional L2 cache; nil = in-process LRU only
+	IsNoL2Err func(error) bool // returns true if no L2Client error
+	L1TTL     time.Duration    // max TTL for write-through L1 warming; 0 = write-around
+	Metrics   metrics.Metrics  // nil defaults to metrics.Default
 
 	// FlightMaxWait bounds how long a follower waits for a flight; 0 = 5s.
 	FlightMaxWait time.Duration
@@ -77,12 +64,9 @@ type filterCacheKey struct {
 
 type cacheSpec struct {
 	maxBytes   int64
-	listenAddr string
-	client     *skpnet.Client
 	storage    Storage     // shared across all filter instances
 	lruStorage *LRUStorage // always non-nil; direct reference to L1, even when storage is L2Storage
 	metrics    metrics.Metrics
-	revalJobs  chan revalJob
 	ctx        context.Context
 	cancel     context.CancelFunc
 	bgWg       sync.WaitGroup
@@ -110,8 +94,7 @@ func statusCodeClass(code int) string {
 // NewCacheFilter returns a Spec for the cache() filter. maxBytes is the
 // in-memory storage budget for the shared LRU cache backing all filter
 // instances created from this Spec.
-// listenAddr is Skipper's own listener address (e.g. ":9090"); revalidation
-// requests are sent back through Skipper so the full filter chain runs.
+// The cache sends no requests of its own: a miss is forwarded by the proxy.
 //
 // Route usage (RFC mode — upstream Cache-Control is fully authoritative):
 //
@@ -142,12 +125,9 @@ func NewCacheFilter(opts Options) filters.Spec {
 	ctx, cancel := context.WithCancel(context.Background())
 	spec := &cacheSpec{
 		maxBytes:   opts.MaxBytes,
-		listenAddr: opts.ListenAddr,
-		client:     skpnet.NewClient(opts.NetOpts),
 		storage:    store,
 		lruStorage: lru,
 		metrics:    m,
-		revalJobs:  make(chan revalJob, revalQueueSize),
 		ctx:        ctx,
 		cancel:     cancel,
 		filters:    make(map[filterCacheKey]*cacheFilter),
@@ -155,9 +135,8 @@ func NewCacheFilter(opts Options) filters.Spec {
 
 	spec.flights = newFlightMap(opts.FlightMaxWait)
 
-	// Start shared background goroutines (one worker + one scraper for all filter instances)
-	spec.bgWg.Add(2)
-	go spec.revalidationWorker()
+	// Start the shared metrics scraper (one for all filter instances)
+	spec.bgWg.Add(1)
 	go spec.updateMetrics()
 
 	return spec
@@ -165,13 +144,11 @@ func NewCacheFilter(opts Options) filters.Spec {
 
 func (s *cacheSpec) Name() string { return filterName }
 
-// Close shuts down the background revalidation worker and metrics scraper.
-// Safe to call multiple times.
+// Close shuts down the metrics scraper. Safe to call multiple times.
 func (s *cacheSpec) Close() error {
 	s.closeOnce.Do(func() {
-		s.cancel() // signals both goroutines to stop via ctx.Done()
+		s.cancel() // signals the scraper to stop via ctx.Done()
 		s.bgWg.Wait()
-		s.client.Close() // tear down transport after all in-flight revalidation fetches complete
 	})
 	return nil
 }
@@ -219,19 +196,15 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 	cf := &cacheFilter{
 		storage:      s.storage,
 		lruStorage:   s.lruStorage,
-		listenAddr:   s.listenAddr,
 		ttl:          ttl,
 		errorTTL:     errorTTL,
 		staleIfError: staleIfError,
 		rfcMode:      rfcMode,
 		metrics:      s.metrics,
 		keyHeaders:   keyHeaders,
-		revalJobs:    s.revalJobs, // use spec-level shared channel
-		ctx:          s.ctx,       // cancelled when spec shuts down
 		flights:      s.flights,
 	}
 
-	cf.fetch = s.client.Do
 	s.filters[fk] = cf
 	return cf, nil
 }
@@ -311,26 +284,6 @@ func canonicalKeyHeaders(raw string) []string {
 	return keyHeaders
 }
 
-// revalidationWorker is the single background goroutine (spec-level, shared across
-// all filter instances) that processes revalidation jobs sequentially. It calls
-// the per-instance doRevalidate method to respect each route's configuration.
-func (s *cacheSpec) revalidationWorker() {
-	defer s.bgWg.Done()
-	for {
-		select {
-		case job := <-s.revalJobs:
-			if job.filter != nil {
-				s.metrics.MeasureSince("cache.reval_wait_duration", job.enqueuedAt)
-				start := time.Now()
-				job.filter.doRevalidate(job.key, job.req, job.backendURL, job.outgoingHost)
-				s.metrics.MeasureSince("cache.reval_duration", start)
-			}
-		case <-s.ctx.Done():
-			return
-		}
-	}
-}
-
 const lruBytesScrapeInterval = 10 * time.Second
 
 // updateMetrics periodically updates the lru_bytes gauge so it stays current
@@ -343,20 +296,10 @@ func (s *cacheSpec) updateMetrics() {
 		select {
 		case <-ticker.C:
 			s.metrics.UpdateGauge("cache.lru_bytes", float64(s.lruStorage.lru.Bytes()))
-			s.metrics.UpdateGauge("cache.reval_queue_depth", float64(len(s.revalJobs)))
 		case <-s.ctx.Done():
 			return
 		}
 	}
-}
-
-type revalJob struct {
-	key          string
-	req          *http.Request // cloned via Request.Clone
-	backendURL   string        // non-empty: dial here directly instead of looping through listenAddr
-	outgoingHost string        // Host header to send with backendURL; see revalidationDispatch
-	filter       *cacheFilter  // instance whose doRevalidate to call
-	enqueuedAt   time.Time     // wall-clock time the job entered the queue; used to measure wait time
 }
 
 // cacheFilter does not implement filters.FilterCloser. The routing layer calls
@@ -366,7 +309,6 @@ type revalJob struct {
 type cacheFilter struct {
 	storage      Storage
 	lruStorage   *LRUStorage // always non-nil; direct reference to L1, even when storage is L2Storage
-	listenAddr   string
 	ttl          time.Duration
 	errorTTL     time.Duration
 	staleIfError time.Duration
@@ -374,13 +316,9 @@ type cacheFilter struct {
 
 	// rfcMode true: upstream Cache-Control is authoritative (cache()).
 	// false: operator ttl/errorTTL are authoritative (force mode).
-	rfcMode   bool
-	revalSF   singleflight.Group // coalesces concurrent background revalidations per key
-	revalJobs chan revalJob      // shared background revalidation queue from cacheSpec
-	ctx       context.Context    // cancelled when cacheSpec shuts down
-	fetch     func(*http.Request) (*http.Response, error)
-	metrics   metrics.Metrics
-	flights   *flightMap // see flight.go
+	rfcMode bool
+	metrics metrics.Metrics
+	flights *flightMap // see flight.go
 }
 
 // tagSpan sets cache_status and (when >= 0) cache_ttl_remaining_ms
@@ -433,13 +371,6 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 
 	// Invalidating methods skip the cache lookup; Response() will invalidate using the key above.
 	if behavior == methodInvalidate {
-		return
-	}
-
-	// Revalidation requests bypass the cache lookup so Response() can store a
-	// fresh entry. Strip the header so it never reaches the upstream.
-	if ctx.Request().Header.Get(revalidateHeader) != "" {
-		ctx.Request().Header.Del(revalidateHeader)
 		return
 	}
 
@@ -597,9 +528,8 @@ func (f *cacheFilter) serveStale(ctx filters.FilterContext, entry *Entry, counte
 	ctx.Serve(headBodyOmitted(method, rsp))
 }
 
-// Checks if this response can be persisted, or handed to a party
-// that isn't the one who fetched it - background revalidation
-// triggered by someone else's request
+// storeDecision checks whether this response can be persisted for other
+// requests, and with which TTL.
 func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header http.Header, d cacheDirectives) (ttl time.Duration, store bool) {
 	// Only a GET fetch carries the full representation for this key; a HEAD
 	// response is body-less and must never replace or seed the GET entry.
@@ -843,209 +773,6 @@ func (f *cacheFilter) recordMiss(rsp *http.Response) {
 	if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
 		p.IncCacheResult("miss", statusCodeClass(rsp.StatusCode))
 	}
-}
-
-// revalidationDispatch decides how background revalidation should reach the
-// origin: directly at the route's resolved backend when safe (force mode,
-// static network backend — ctx.BackendUrl() non-empty), or via self-loopback
-// through skipper's own listener otherwise (RFC mode, or a load-balanced /
-// dynamic backend with no single resolvable URL — BackendUrl() is empty for
-// both per its own doc comment).
-//
-// The two branches deliberately use different request objects. Direct
-// dispatch uses ctx.Request() — already transformed by earlier filters
-// (modPath, setRequestHeader, ...) into exactly what should be sent to the
-// backend. Using the pre-filter request here would be wrong: it would send
-// the client-facing path/host straight to the backend, bypassing whatever
-// those filters did. The self-loopback fallback still needs revalidationRequest
-// (ctx.OriginalRequest(), falling back to ctx.Request()) because it has to
-// re-match a route, which requires the pre-mutation path.
-//
-// outgoingHost is the Host header to send with the direct-dispatch request —
-// ctx.OutgoingHost() (the same value the main proxy pipeline would use for this
-// route), not the client-facing Host that ctx.Request() still carries. It is
-// empty for self-loopback, which must keep the client-facing Host to re-match
-// a route on re-entry.
-//
-// Note: RFC mode always uses self-loopback, never direct dispatch, even when
-// ctx.BackendUrl() is non-empty. A Response()-filter positioned after cache()
-// could rewrite Cache-Control; only the self-loopback path re-runs the full
-// filter chain and sees that rewritten value before doRevalidate reads it for
-// TTL and stale-while-revalidate purposes (resolveTTL, resolveSWR). Direct
-// dispatch would read the pre-rewrite upstream headers instead.
-func revalidationDispatch(ctx filters.FilterContext, rfcMode bool) (req *http.Request, backendURL string, outgoingHost string) {
-	if !rfcMode {
-		if b := ctx.BackendUrl(); b != "" {
-			return ctx.Request(), b, ctx.OutgoingHost()
-		}
-	}
-	return revalidationRequest(ctx), "", ""
-}
-
-// revalidationRequest returns the request to replay for background revalidation.
-// It must be ctx.OriginalRequest(), not ctx.Request(): by the time this filter's
-// Request() runs, earlier filters (e.g. modPath stripping a path prefix before
-// forwarding) may have already mutated ctx.Request() in place. doRevalidate loops
-// the request back through skipper's own listener so the full filter chain reruns
-// on it; replaying the already-mutated request can no longer match the route that
-// produced that mutation, so revalidation permanently fails with a routing error
-// and a stale entry (e.g. a cached error) never gets refreshed.
-// ctx.OriginalRequest() can be nil per its interface contract, so fall back to
-// ctx.Request() rather than passing nil into enqueueRevalidation.
-func revalidationRequest(ctx filters.FilterContext) *http.Request {
-	if orig := ctx.OriginalRequest(); orig != nil {
-		return orig
-	}
-	return ctx.Request()
-}
-
-// enqueueRevalidation sends a revalidation job to the background worker.
-// The request is cloned in the calling goroutine before orig is released.
-// backendURL and outgoingHost, when non-empty, tell doRevalidate to dispatch
-// directly to that backend using that Host header instead of looping back
-// through skipper's own listener (see revalidationDispatch).
-// If the queue is full the job is dropped and reval_dropped is incremented.
-// The closure captures f.doRevalidate so the spec-level worker respects this route's config.
-func (f *cacheFilter) enqueueRevalidation(key string, orig *http.Request, backendURL, outgoingHost string) {
-	cloned := orig.Clone(context.Background())
-	job := revalJob{
-		key:          key,
-		req:          cloned,
-		backendURL:   backendURL,
-		outgoingHost: outgoingHost,
-		filter:       f,
-		enqueuedAt:   time.Now(),
-	}
-	select {
-	case f.revalJobs <- job:
-	case <-f.ctx.Done():
-		f.metrics.IncCounter("cache.reval_dropped")
-	default:
-		f.metrics.IncCounter("cache.reval_dropped")
-	}
-}
-
-// doRevalidate revalidates key against the upstream. It sends a conditional
-// request (If-None-Match / If-Modified-Since) when the stored entry carries
-// validators; a 304 response reuses the stored payload and merges new headers.
-// backendURL, when non-empty, is dialed directly using outgoingHost as the
-// Host header, bypassing skipper's proxy pipeline (force mode, static backend
-// only) - so it's invisible to MeasureBackend* metrics and the access log;
-// cache.reval_backend_dispatch is incremented instead. Otherwise the request
-// loops back through skipper's own listener (f.listenAddr), which is counted
-// normally.
-func (f *cacheFilter) doRevalidate(key string, req *http.Request, backendURL, outgoingHost string) {
-	f.revalSF.Do(key, func() (any, error) { //nolint:errcheck
-		if backendURL != "" {
-			u, err := url.Parse(backendURL)
-			if err != nil {
-				f.metrics.IncCounter("cache.reval_error")
-				log.WithFields(log.Fields{
-					"backendURL": backendURL,
-				}).WithError(err).Warn("cache: invalid backend URL for direct revalidation dispatch")
-				return nil, nil
-			}
-			req.URL.Scheme, req.URL.Host = u.Scheme, u.Host
-			// req.Host, not just req.URL.Host: net/http sends req.Host verbatim as
-			// the wire Host header when set, falling back to req.URL.Host only when
-			// empty. Left untouched, req.Host would still carry the client-facing
-			// Host from ctx.Request() (populated by the HTTP server on the original
-			// inbound request), so the real backend would see the client's Host
-			// instead of the one skipper's own proxy pipeline would send for this
-			// route (ctx.OutgoingHost(), applied here via outgoingHost).
-			req.Host = outgoingHost
-			f.metrics.IncCounter("cache.reval_backend_dispatch")
-		} else {
-			// revalidateHeader only matters for self-loopback: it tells this
-			// filter's own Request() to skip the cache lookup when the request
-			// re-enters skipper. Direct dispatch never re-enters skipper, so
-			// setting it there would just leak an internal header to the real
-			// origin.
-			req.Header.Set(revalidateHeader, "1")
-			req.URL.Scheme, req.URL.Host = "http", f.listenAddr
-		}
-		req.RequestURI = ""
-
-		if stored, err := f.storage.Get(context.Background(), key); err == nil && stored != nil {
-			if stored.ETag != "" {
-				req.Header.Set("If-None-Match", stored.ETag)
-			}
-			if stored.LastModified != "" {
-				req.Header.Set("If-Modified-Since", stored.LastModified)
-			}
-		}
-
-		requestTime := time.Now()
-		resp, err := f.fetch(req)
-		if err != nil {
-			f.metrics.IncCounter("cache.reval_error")
-			log.WithFields(log.Fields{
-				"url": req.URL.String(),
-			}).WithError(err).Warn("cache: background revalidation fetch failed")
-			return nil, nil
-		}
-		responseTime := time.Now()
-		defer resp.Body.Close()
-
-		var body []byte
-		var responseHeader http.Header
-		var statusCode int
-
-		if resp.StatusCode == http.StatusNotModified {
-			// Reuse stored payload and merge any updated headers from 304.
-			if stored, serr := f.storage.Get(context.Background(), key); serr == nil && stored != nil {
-				body = stored.Payload
-				responseHeader = stored.Header.Clone()
-				mergeHeaders := resp.Header.Clone()
-				stripHopByHop(mergeHeaders)
-				for k, vv := range mergeHeaders {
-					responseHeader[k] = vv
-				}
-			} else {
-				log.WithField("key", key).Debug("cache: revalidation received 304 but entry was evicted, skipping refresh")
-				return nil, nil
-			}
-			statusCode = http.StatusOK
-		} else {
-			var rerr error
-			body, rerr = io.ReadAll(resp.Body)
-			if rerr != nil {
-				f.metrics.IncCounter("cache.reval_error")
-				log.WithFields(log.Fields{
-					"url": req.URL.String(),
-				}).WithError(rerr).Warn("cache: failed to read response body during background revalidation")
-				return nil, nil
-			}
-			responseHeader = resp.Header.Clone()
-			stripHopByHop(responseHeader)
-			statusCode = resp.StatusCode
-		}
-
-		directives := parseCacheControl(responseHeader)
-		ttl, shouldStore := f.storeDecision(req, statusCode, responseHeader, directives)
-		if !shouldStore {
-			return nil, nil
-		}
-
-		cia := correctedInitialAge(requestTime, responseTime, responseHeader)
-		entry := &Entry{
-			StatusCode:           statusCode,
-			Header:               responseHeader,
-			Payload:              body,
-			CreatedAt:            responseTime,
-			TTL:                  ttl,
-			StaleWhileRevalidate: f.resolveSWR(statusCode, directives),
-			StaleIfError:         f.staleIfError,
-			ETag:                 responseHeader.Get("ETag"),
-			LastModified:         responseHeader.Get("Last-Modified"),
-			CorrectedInitialAge:  cia,
-			ResponseTime:         responseTime,
-		}
-		if err := f.storage.Set(context.Background(), key, entry); err != nil {
-			log.WithError(err).Warn("cache: Set failed (background revalidation)")
-		}
-		return nil, nil
-	})
 }
 
 func (f *cacheFilter) ttlForStatus(status int) time.Duration {

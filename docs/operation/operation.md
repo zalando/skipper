@@ -2361,6 +2361,10 @@ it, there is no stale-while-revalidate. Consequences to be aware of:
   the `staleIfError` argument, the stored copy is served (`STALE`, `cache.stale_if_error`) and
   kept; the requests that waited for that flight get it too. A `5xx`, a truncated body or a
   `304` never overwrites a stored good response.
+- The cache sends no requests of its own: there is no background revalidation worker, no
+  loopback through Skipper's listener and no HTTP client of its own, so timeouts, TLS and
+  retries are those of the route's backend, and `-proxy-preserve-original` is not needed by
+  `cache()`.
 
 The L1 memory budget defaults to 25% of the container's cgroup memory limit,
 falling back to 2 GB if the limit is unreadable. Override with
@@ -2419,18 +2423,14 @@ flowchart TD
 - `cache.lru_bytes`: Gauge, current L1 usage in bytes (sampled every 10s)
 - `cache.lru_oversized`: Counter, incremented when an entry is too large for any shard and dropped
 
-**Revalidation (always active):**
-
-- `cache.reval_queue_depth`: Gauge, current number of pending revalidation jobs in the queue (sampled every 10s)
-- `cache.reval_wait_duration`: Histogram, time a revalidation job spent waiting in the queue before the worker picked it up
-- `cache.reval_dropped`: Counter, revalidation jobs dropped because the queue was full or body read failed
-- `cache.reval_error`: Counter, background revalidation fetch failures
-- `cache.reval_duration`: Histogram, end-to-end duration of each background revalidation job
-- `cache.reval_backend_dispatch`: Counter, revalidation fetches sent directly to the
-  backend, bypassing skipper's proxy pipeline (force mode, static backend
-  only) - so they're invisible to `MeasureBackend*` metrics and the access
-  log. Self-loopback revalidations aren't counted here since they go
-  through the listener normally.
+!!! note
+    The metrics of the background revalidation worker, `cache.reval_queue_depth`,
+    `cache.reval_wait_duration`, `cache.reval_dropped`, `cache.reval_error`,
+    `cache.reval_duration` and `cache.reval_backend_dispatch`, were removed together with
+    the worker. An expired entry is refreshed by a request that goes through the proxy, so
+    the refresh shows in the `MeasureBackend*` metrics and the access log of the route.
+    Use `cache.miss`, `cache.stale`, `cache.stale_if_error` and `cache.flight_*` to
+    observe it.
 
 **L2 (if Valkey or Redis is configured):**
 
