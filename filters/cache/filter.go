@@ -412,6 +412,11 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	if behavior == methodBypass {
 		return
 	}
+	// A partial response must not be served from, or stored over, the full
+	// representation. Return before the cache key is set so nothing is stored.
+	if behavior == methodCacheable && ctx.Request().Header.Get("Range") != "" {
+		return
+	}
 
 	// Key is built from the already-filtered request: mutations by earlier filters
 	// (e.g. header stripping by auth) are intentionally reflected in the cache key.
