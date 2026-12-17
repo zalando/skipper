@@ -181,7 +181,8 @@ type Options struct {
 	// Override in tests or on non-standard platforms.
 	ReadMemoryLimit func() (int64, error)
 
-	// CustomTemplateLookup resolves placeholders not found in built-in template sources or path parameters.
+	// CustomTemplateLookup extends template path-parameter fallback when the path value is empty.
+	// Built-in lookups keep their existing behavior; see eskip.Template.ApplyContext.
 	CustomTemplateLookup filters.TemplateLookup
 
 	// List of custom filter specifications.

@@ -268,7 +268,8 @@ func InitPassiveHealthChecker(o map[string]string) (bool, *PassiveHealthCheck, e
 
 // Params are Proxy initialization options.
 type Params struct {
-	// CustomTemplateLookup resolves template placeholders not found in built-in sources or path parameters.
+	// CustomTemplateLookup extends template path-parameter fallback when the path value is empty.
+	// Built-in lookups keep their existing behavior; see eskip.Template.ApplyContext.
 	CustomTemplateLookup filters.TemplateLookup
 
 	// Routing instance of the proxy that is used to match the

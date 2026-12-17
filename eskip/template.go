@@ -55,8 +55,11 @@ func (t *Template) Apply(get TemplateGetter) string {
 
 // ApplyContext evaluates the template using template context to resolve the
 // placeholders. Returns true if all placeholders resolved to non-empty values.
-// After built-in lookups and an empty path parameter, it calls LookupTemplate(string)
-// string if the context implements that method.
+// Built-in lookups keep their existing return and fallback behavior. When resolution
+// reaches an empty path parameter, it calls LookupTemplate(string) string if the
+// context implements that method. Missing request headers, query parameters, and
+// cookies return directly. Response headers without a response and request.clientIP
+// with an invalid remote address reach the path-parameter fallback.
 func (t *Template) ApplyContext(ctx TemplateContext) (string, bool) {
 	return t.apply(func(key string) string {
 		if h := strings.TrimPrefix(key, "request.header."); h != key {

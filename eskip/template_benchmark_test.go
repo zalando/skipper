@@ -31,6 +31,7 @@ func BenchmarkTemplateApplyContext(b *testing.B) {
 	}{
 		{name: "ordinary", text: "${request.header.X-Foo}/${id}", ctx: ctx},
 		{name: "custom-fallback", text: "${custom.id}", ctx: custom},
+		{name: "custom-miss", text: "${missing}", ctx: custom},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			template := NewTemplate(tc.text)

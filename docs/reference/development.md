@@ -449,3 +449,61 @@ index 837b6cf..aa69f09 100644
 
 The patch can be applied with the `git apply $PATCH_FILE` command. Please do not commit the
 modified `plugins.go` along with your changes.
+
+## Custom template lookups
+
+Applications that use Skipper as a Go library can configure
+`skipper.Options.CustomTemplateLookup` to provide values for
+[template placeholders](filters.md#template-placeholders) in existing filters.
+When using `proxy.WithParams` directly, set `proxy.Params.CustomTemplateLookup`
+instead.
+
+The callback extends the existing path-parameter fallback in
+`eskip.Template.ApplyContext`. Built-in lookups keep their current behavior.
+When resolution reaches a path parameter and its value is empty, the callback
+receives the current `filters.FilterContext` and the full placeholder name.
+A non-empty path parameter takes precedence. An empty callback result is treated
+as missing, and each filter keeps its existing missing-value behavior.
+
+This is not a fallback for every missing built-in value:
+
+* Request header, query, and cookie lookups return their result directly, even
+  when it is empty. They do not reach the custom lookup.
+* A response header lookup reaches the path-parameter fallback only when no
+  response exists. If a response exists, a missing header returns an empty value
+  directly.
+* `request.clientIP` reaches the path-parameter fallback when the request's
+  `RemoteAddr` cannot be parsed as a host and port.
+* Other recognized request placeholders return their built-in result directly.
+  Unknown names, including unrecognized `request.*` names, reach the
+  path-parameter fallback.
+
+Use application-specific placeholder names to avoid collisions. For example,
+an application can expose a selected State Bag value:
+
+```go
+options := skipper.Options{
+    CustomTemplateLookup: func(ctx filters.FilterContext, name string) string {
+        if name == "custom.tenant" {
+            tenant, _ := ctx.StateBag()["tenant"].(string)
+            return tenant
+        }
+        return ""
+    },
+}
+```
+
+A filter earlier in the chain can set the value. Existing filters can then use it:
+
+```eskip
+r: * -> setRequestHeader("X-Tenant", "${custom.tenant}") -> "https://api.example.org";
+```
+
+State Bag values are not exposed automatically. The application decides which
+values the callback returns.
+
+Configure the callback before starting Skipper. Calls can run concurrently for
+different requests, so the callback must synchronize access to shared mutable
+state. Request and response values reflect the filter order and the phase in
+which the template is evaluated. Values returned by the callback are not
+sanitized.
