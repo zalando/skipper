@@ -42,6 +42,12 @@ func (l *logger) Infof(format string, args ...any) {
 	}
 }
 
+func (l *logger) Warnf(format string, args ...any) {
+	if l != nil {
+		l.once(log.WarnLevel, format, args...)
+	}
+}
+
 func (l *logger) Errorf(format string, args ...any) {
 	if l != nil {
 		l.once(log.ErrorLevel, format, args...)

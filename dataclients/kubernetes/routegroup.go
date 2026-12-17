@@ -141,6 +141,158 @@ func crdRouteID(m *definitions.Metadata, method string, routeIndex, backendIndex
 	)
 }
 
+func namedCRDRouteID(m *definitions.Metadata, routeName, method string, backendIndex int, internal bool) string {
+	namespace := toSymbol(namespaceString(m.Namespace))
+	if internal {
+		namespace = "internal_" + namespace
+	}
+	if method != "" {
+		return fmt.Sprintf(
+			"kube_rg__%s__%s__%s__%s_%d",
+			namespace,
+			toSymbol(m.Name),
+			toSymbol(routeName),
+			toSymbol(method),
+			backendIndex,
+		)
+	}
+	return fmt.Sprintf(
+		"kube_rg__%s__%s__%s_%d",
+		namespace,
+		toSymbol(m.Name),
+		toSymbol(routeName),
+		backendIndex,
+	)
+}
+
+func routeMethods(rgr *definitions.RouteSpec) []string {
+	methods := rgr.UniqueMethods()
+	if len(methods) == 0 {
+		return []string{""}
+	}
+	return methods
+}
+
+func hasMultipleDistinctMethods(methods []string) bool {
+	if len(methods) <= 1 {
+		return false
+	}
+	first := strings.ToLower(methods[0])
+	for _, m := range methods[1:] {
+		if strings.ToLower(m) != first {
+			return true
+		}
+	}
+	return false
+}
+
+func routeBackendRefs(rg *definitions.RouteGroupItem, rgr *definitions.RouteSpec) definitions.BackendReferences {
+	if len(rgr.Backends) != 0 {
+		return rgr.Backends
+	}
+	return rg.Spec.DefaultBackends
+}
+
+func explicitRouteID(m *definitions.Metadata, rgr *definitions.RouteSpec, method string, multiMethod bool, routeIndex, backendIndex int, useName, internal bool) string {
+	idMethod := strings.ToLower(method)
+	if idMethod == "" {
+		idMethod = "all"
+	}
+	if useName {
+		if !multiMethod {
+			idMethod = ""
+		}
+		return namedCRDRouteID(m, rgr.Name, idMethod, backendIndex, internal)
+	}
+	return crdRouteID(m, idMethod, routeIndex, backendIndex, internal)
+}
+
+func explicitRouteIDs(rg *definitions.RouteGroupItem, rgr *definitions.RouteSpec, routeIndex int, useName, internal bool) []string {
+	methods := routeMethods(rgr)
+	multiMethod := hasMultipleDistinctMethods(methods)
+	backendRefs := routeBackendRefs(rg, rgr)
+
+	ids := make([]string, 0, len(methods)*len(backendRefs))
+	for _, method := range methods {
+		for backendIndex := range backendRefs {
+			ids = append(ids, explicitRouteID(rg.Metadata, rgr, method, multiMethod, routeIndex, backendIndex, useName, internal))
+		}
+	}
+	return ids
+}
+
+func resolveExplicitRouteNames(ctx *routeGroupContext) []bool {
+	rg := ctx.routeGroup
+	hasNamed := false
+	for _, rgr := range rg.Spec.Routes {
+		if rgr.Name != "" {
+			hasNamed = true
+			break
+		}
+	}
+	if !hasNamed {
+		return nil
+	}
+
+	useName := make([]bool, len(rg.Spec.Routes))
+	for i, rgr := range rg.Spec.Routes {
+		useName[i] = rgr.Name != ""
+	}
+
+	conflictID := make([]string, len(rg.Spec.Routes))
+	for {
+		idCounts := make(map[string]int)
+		routeIDs := make([][]string, len(rg.Spec.Routes))
+
+		for routeIndex, rgr := range rg.Spec.Routes {
+			ids := explicitRouteIDs(rg, rgr, routeIndex, useName[routeIndex], ctx.internal)
+			routeIDs[routeIndex] = ids
+			seen := make(map[string]struct{}, len(ids))
+			for _, id := range ids {
+				if _, ok := seen[id]; ok {
+					continue
+				}
+				seen[id] = struct{}{}
+				idCounts[id]++
+			}
+		}
+
+		changed := false
+		for routeIndex := range rg.Spec.Routes {
+			if !useName[routeIndex] {
+				continue
+			}
+			for _, id := range routeIDs[routeIndex] {
+				if idCounts[id] > 1 {
+					useName[routeIndex] = false
+					if conflictID[routeIndex] == "" {
+						conflictID[routeIndex] = id
+					}
+					changed = true
+					break
+				}
+			}
+		}
+
+		if !changed {
+			break
+		}
+	}
+
+	for routeIndex, rgr := range rg.Spec.Routes {
+		if conflictID[routeIndex] != "" {
+			ctx.logger.Warnf(
+				"Route %d name %q conflicts with generated route ID %q, falling back to positional ID",
+				routeIndex,
+				rgr.Name,
+				conflictID[routeIndex],
+			)
+		}
+	}
+
+	return useName
+}
+
 func mapBackends(backends []*definitions.SkipperBackend) map[string]*definitions.SkipperBackend {
 	m := make(map[string]*definitions.SkipperBackend)
 	for _, b := range backends {
@@ -445,34 +597,30 @@ func transformExplicitGroupRoute(ctx *routeContext) (*eskip.Route, error) {
 func explicitGroupRoutes(ctx *routeGroupContext) ([]*eskip.Route, error) {
 	var result []*eskip.Route
 	rg := ctx.routeGroup
+	useName := resolveExplicitRouteNames(ctx)
 
 nextRoute:
 	for routeIndex, rgr := range rg.Spec.Routes {
 		var routes []*eskip.Route
 
-		if len(rgr.Methods) == 0 {
-			rgr.Methods = []string{""}
-		}
+		methods := routeMethods(rgr)
+		multiMethod := hasMultipleDistinctMethods(methods)
+		named := len(useName) > 0 && useName[routeIndex]
 
-		backendRefs := rg.Spec.DefaultBackends
+		backendRefs := routeBackendRefs(rg, rgr)
 		backendTraffic := ctx.defaultBackendTraffic
 		if len(rgr.Backends) != 0 {
-			backendRefs = rgr.Backends
 			backendTraffic = ctx.calculateTraffic(rgr.Backends)
 		}
 
-		for _, method := range rgr.UniqueMethods() {
+		for _, method := range methods {
 			for backendIndex, bref := range backendRefs {
 				be := ctx.backendsByName[bref.BackendName]
-				idMethod := strings.ToLower(method)
-				if idMethod == "" {
-					idMethod = "all"
-				}
 
 				r, err := transformExplicitGroupRoute(&routeContext{
 					group:      ctx,
 					groupRoute: rgr,
-					id:         crdRouteID(rg.Metadata, idMethod, routeIndex, backendIndex, ctx.internal),
+					id:         explicitRouteID(rg.Metadata, rgr, method, multiMethod, routeIndex, backendIndex, named, ctx.internal),
 					method:     strings.ToUpper(method),
 					backend:    be,
 				})
