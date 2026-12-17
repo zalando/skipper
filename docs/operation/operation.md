@@ -2342,12 +2342,14 @@ Concurrent cold-miss requests for the same route and key are coalesced with per-
 flights (`GET` only). The first request per key goes through the normal proxy pipeline (all
 filters, load balancing, TLS, timeouts, `MeasureBackend*` metrics and the access log apply)
 and stores the response; the other requests wait for that flight and then read the cache.
-Stale entries are still refreshed by the background revalidation worker. Consequences to be
-aware of:
+An expired entry is treated as a miss: the first request refreshes it and the others wait for
+it, there is no stale-while-revalidate. Consequences to be aware of:
 
 - Waiting requests are bounded by their own request context and by a maximum wait (5s,
   `cache.Options.FlightMaxWait`). When the wait runs out the request goes to the backend
-  itself, which is counted in `cache.flight_wait_timeout`. An abandoned flight is also
+  itself, which is counted in `cache.flight_wait_timeout`. If the wait ran out for an expired
+  entry that is still stored, the request is served that copy as `STALE` instead of going to
+  the backend (`cache.flight_wait_stale`). An abandoned flight is also
   dropped after twice that time.
 - Coalescing is per Skipper process. With several instances behind a load balancer each
   instance sends its own request, unless the traffic is routed by key.
@@ -2395,12 +2397,13 @@ flowchart TD
 
 - `cache.hit`: Counter, request served from cache without contacting the upstream
 - `cache.miss`: Counter, request not in cache; upstream was contacted
-- `cache.stale`: Counter, stale entry served while background revalidation was enqueued
+- `cache.stale`: Counter, expired entry served (`STALE`) after a follower's wait for the refresh ran out, or for `only-if-cached`
 
 **Flights:**
 
 - `cache.flight_wait_duration`: Histogram, time a request waited for another request's flight before it read the cache again
 - `cache.flight_wait_timeout`: Counter, requests that gave up waiting after the maximum wait and went to the backend themselves
+- `cache.flight_wait_stale`: Counter, waiting requests served the expired stored copy after the maximum wait
 - `cache.flight_takeover`: Counter, waiting requests that became the leader because the previous flight stored nothing
 
 **LRU (always active):**

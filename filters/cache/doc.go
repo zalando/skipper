@@ -11,4 +11,9 @@
 // response in memory. If nothing was stored (the leader failed, disconnected or
 // the response is not cacheable) a waiting request takes over as leader, a
 // bounded number of times.
+//
+// An expired entry is a miss, there is no stale-while-revalidate: the first
+// request refreshes it and the others wait for it. A request whose wait ran out
+// is served the expired copy, labelled STALE, if it is still stored. The third
+// (swrWindow) argument of cache() is deprecated and ignored.
 package cache

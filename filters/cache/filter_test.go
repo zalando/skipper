@@ -330,38 +330,6 @@ func TestCacheFilter_ErrorStatus_NoSWR(t *testing.T) {
 	})
 }
 
-func TestCacheFilter_SWR_StaleServedAndRevalidated(t *testing.T) {
-	url := newLocalBackend(t) + "/spaces/abc/entries/swr"
-	synctest.Test(t, func(t *testing.T) {
-		// ttl=1ms, swrWindow=1h — entry expires quickly but SWR window is huge.
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
-
-		// Populate cache.
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"fresh"}`, "max-age=300")
-		f.Response(ctx1)
-
-		// Advance past TTL but inside SWR window.
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served")
-		}
-		if ctx2.FResponse.Header.Get("X-Cache-Status") != "STALE" {
-			t.Fatalf("expected STALE, got %q", ctx2.FResponse.Header.Get("X-Cache-Status"))
-		}
-		body, _ := io.ReadAll(ctx2.FResponse.Body)
-		if string(body) != `{"data":"fresh"}` {
-			t.Fatalf("unexpected stale body: %q", body)
-		}
-	})
-}
-
 func TestCacheFilter_SWR_HardExpiry_Miss(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/hard-expired"
 	synctest.Test(t, func(t *testing.T) {
@@ -528,6 +496,7 @@ func TestCacheFilter_AgeHeader_STALE(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 
 		ctx2 := newCtx("GET", url, "")
+		ctx2.FRequest.Header.Set("Cache-Control", "max-stale=60")
 		f.Request(ctx2)
 		synctest.Wait()
 		if !ctx2.FServed {
@@ -623,6 +592,7 @@ func TestCacheFilter_Metrics(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 
 		stale := newCtx("GET", url, "")
+		stale.FRequest.Header.Set("Cache-Control", "max-stale=60")
 		f.Request(stale)
 		synctest.Wait()
 
@@ -705,94 +675,6 @@ func TestCacheFilter_Vary_Star_NotCached(t *testing.T) {
 	}
 }
 
-func TestCacheFilter_ConditionalRevalidation_ETag_304(t *testing.T) {
-	url := newLocalBackend(t) + "/spaces/abc/entries/etag"
-	synctest.Test(t, func(t *testing.T) {
-
-		var revalReq *http.Request
-
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
-		rsp.Header.Set("ETag", `"abc123"`)
-		ctx1.FResponse = rsp
-		f.Response(ctx1)
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalReq = req
-			return &http.Response{
-				StatusCode: http.StatusNotModified,
-				Header:     http.Header{"ETag": {`"abc123"`}},
-				Body:       http.NoBody,
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if revalReq == nil {
-			t.Fatal("expected a revalidation request")
-		}
-		if revalReq.Header.Get("If-None-Match") != `"abc123"` {
-			t.Fatalf("expected If-None-Match: \"abc123\", got %q", revalReq.Header.Get("If-None-Match"))
-		}
-
-		// After 304 revalidation, subsequent GET must be a fresh HIT.
-		time.Sleep(0)
-		ctx3 := newCtx("GET", url, "")
-		f.Request(ctx3)
-		if !ctx3.FServed {
-			t.Fatal("expected HIT after 304 revalidation")
-		}
-		body, _ := io.ReadAll(ctx3.FResponse.Body)
-		if string(body) != `{"data":"v1"}` {
-			t.Fatalf("body changed unexpectedly: %q", body)
-		}
-	})
-}
-
-func TestCacheFilter_ConditionalRevalidation_LastModified_304(t *testing.T) {
-	url := newLocalBackend(t) + "/spaces/abc/entries/lastmod"
-	synctest.Test(t, func(t *testing.T) {
-
-		var revalReq *http.Request
-
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
-		rsp.Header.Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
-		ctx1.FResponse = rsp
-		f.Response(ctx1)
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalReq = req
-			return &http.Response{
-				StatusCode: http.StatusNotModified,
-				Header:     http.Header{},
-				Body:       http.NoBody,
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if revalReq == nil {
-			t.Fatal("expected revalidation request")
-		}
-		if revalReq.Header.Get("If-Modified-Since") != "Wed, 21 Oct 2015 07:28:00 GMT" {
-			t.Fatalf("expected If-Modified-Since, got %q", revalReq.Header.Get("If-Modified-Since"))
-		}
-	})
-}
-
 // TestCacheFilter_Revalidation_UsesOriginalRequestPath guards against a bug where
 // background revalidation replayed ctx.Request() instead of ctx.OriginalRequest().
 // When an earlier filter (e.g. modPath) strips a path prefix before cache() runs,
@@ -802,227 +684,6 @@ func TestCacheFilter_ConditionalRevalidation_LastModified_304(t *testing.T) {
 // example: pathSubtree /api/contentful/ + modPath("^/api/contentful", "") before
 // cache().)
 //
-// This exercises revalidationDispatch's self-loopback fallback specifically:
-// FBackendUrl is left unset (empty), the same as a load-balanced or dynamic
-// backend where ctx.BackendUrl() has no single resolvable URL. See
-// TestCacheFilter_Revalidation_DirectDispatchToBackend for the force-mode +
-// static-backend case, which bypasses this path entirely.
-func TestCacheFilter_Revalidation_UsesOriginalRequestPath(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
-
-		// Simulate the request as cache() sees it after an earlier modPath-style
-		// filter already stripped "/api/contentful" in place, versus the request
-		// the client actually sent (still carrying the prefix).
-		mutated, _ := http.NewRequest("GET", "http://backend.example/unify-footers/external/pl_PL", nil)
-		original, _ := http.NewRequest("GET", "http://backend.example/api/contentful/unify-footers/external/pl_PL", nil)
-
-		newStaleCtx := func() *filtertest.Context {
-			return &filtertest.Context{
-				FRequest:         mutated,
-				FOriginalRequest: original,
-				FStateBag:        make(map[string]any),
-				FMetrics:         &metricstest.MockMetrics{},
-			}
-		}
-
-		ctx1 := newStaleCtx()
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
-		f.Response(ctx1)
-
-		// Advance past TTL but inside the SWR window, so the next request serves
-		// stale and triggers a background revalidation.
-		time.Sleep(2 * time.Millisecond)
-
-		var revalidatedPath string
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalidatedPath = req.URL.Path
-			return upstreamResponseCC(http.StatusOK, `{"data":"v2"}`, "public, max-age=300"), nil
-		}
-
-		ctx2 := newStaleCtx()
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served")
-		}
-		const wantPath = "/api/contentful/unify-footers/external/pl_PL"
-		if revalidatedPath != wantPath {
-			t.Fatalf("revalidation request used path %q, want the original pre-filter path %q", revalidatedPath, wantPath)
-		}
-	})
-}
-
-// TestCacheFilter_Revalidation_DirectDispatchToBackend covers the force-mode +
-// static-backend case: revalidation should dial ctx.BackendUrl() directly
-// instead of looping back through skipper's own listener. This sidesteps the
-// self-loopback routing failure entirely, regardless of which upstream filter
-// mutated the request. It also asserts the internal revalidateHeader never
-// reaches the real backend on this path, since direct dispatch never re-enters
-// skipper's own Request() handler to strip it, and that the wire Host header
-// is rewritten to ctx.OutgoingHost() rather than left as the client-facing
-// Host a real inbound request would carry.
-func TestCacheFilter_Revalidation_DirectDispatchToBackend(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
-		mockMetrics := &metricstest.MockMetrics{}
-		f.metrics = mockMetrics
-
-		req, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
-		req.Host = "shop.example" // as a real inbound request would carry the client-facing Host
-
-		newStaleCtx := func() *filtertest.Context {
-			return &filtertest.Context{
-				FRequest:      req,
-				FBackendUrl:   "https://origin.example",
-				FOutgoingHost: "origin.example:443",
-				FStateBag:     make(map[string]any),
-				FMetrics:      &metricstest.MockMetrics{},
-			}
-		}
-
-		ctx1 := newStaleCtx()
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
-		f.Response(ctx1)
-
-		time.Sleep(2 * time.Millisecond)
-
-		var revalidatedScheme, revalidatedURLHost, revalidatedWireHost, revalidateHeaderValue string
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalidatedScheme, revalidatedURLHost = req.URL.Scheme, req.URL.Host
-			revalidatedWireHost = req.Host
-			revalidateHeaderValue = req.Header.Get(revalidateHeader)
-			return upstreamResponseCC(http.StatusOK, `{"data":"v2"}`, "public, max-age=300"), nil
-		}
-
-		ctx2 := newStaleCtx()
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served")
-		}
-		if revalidatedScheme != "https" || revalidatedURLHost != "origin.example" {
-			t.Fatalf("revalidation request went to %s://%s, want https://origin.example (ctx.BackendUrl(), not the listener)", revalidatedScheme, revalidatedURLHost)
-		}
-		if revalidatedWireHost != "origin.example:443" {
-			t.Fatalf("revalidation request carried wire Host %q, want ctx.OutgoingHost() %q, not the client-facing Host", revalidatedWireHost, "origin.example:443")
-		}
-		if revalidateHeaderValue != "" {
-			t.Fatalf("direct-dispatch request carried %s=%q to the real backend; this internal header must only be set for self-loopback", revalidateHeader, revalidateHeaderValue)
-		}
-		mockMetrics.WithCounters(func(counters map[string]int64) {
-			if counters["cache.reval_backend_dispatch"] != 1 {
-				t.Errorf("expected cache.reval_backend_dispatch==1, got %d", counters["cache.reval_backend_dispatch"])
-			}
-		})
-	})
-}
-
-// TestCacheFilter_Revalidation_LBBackendFallsBackToLoopback covers a
-// load-balanced or dynamic backend: ctx.BackendUrl() is empty (per its own
-// doc comment, there's no single resolvable URL to dial), so even in force
-// mode revalidation must still fall back to self-loopback rather than
-// breaking on an empty host.
-func TestCacheFilter_Revalidation_LBBackendFallsBackToLoopback(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
-		mockMetrics := &metricstest.MockMetrics{}
-		f.metrics = mockMetrics
-
-		req, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
-
-		newStaleCtx := func() *filtertest.Context {
-			return &filtertest.Context{
-				FRequest:    req,
-				FBackendUrl: "", // load-balanced/dynamic backend: no single URL
-				FStateBag:   make(map[string]any),
-				FMetrics:    &metricstest.MockMetrics{},
-			}
-		}
-
-		ctx1 := newStaleCtx()
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
-		f.Response(ctx1)
-
-		time.Sleep(2 * time.Millisecond)
-
-		var revalidatedHost string
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalidatedHost = req.URL.Host
-			return upstreamResponseCC(http.StatusOK, `{"data":"v2"}`, "public, max-age=300"), nil
-		}
-
-		ctx2 := newStaleCtx()
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served")
-		}
-		if revalidatedHost != "localhost:9090" {
-			t.Fatalf("revalidation request went to host %q, want the listener (localhost:9090) since BackendUrl() is empty", revalidatedHost)
-		}
-		mockMetrics.WithCounters(func(counters map[string]int64) {
-			if counters["cache.reval_backend_dispatch"] != 0 {
-				t.Errorf("expected cache.reval_backend_dispatch==0 for self-loopback, got %d", counters["cache.reval_backend_dispatch"])
-			}
-		})
-	})
-}
-
-// TestCacheFilter_Revalidation_RFCMode_StaleServedAndRevalidated covers RFC
-// mode background revalidation: resolveSWR honors the response's
-// stale-while-revalidate directive (RFC 5861 §3), giving an RFC-mode entry a
-// non-zero SWR window. BackendUrl() is set but must still be ignored
-// (self-loopback) per revalidationDispatch's RFC-mode gating.
-func TestCacheFilter_Revalidation_RFCMode_StaleServedAndRevalidated(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newTestFilterRFC(t, 0, 0, 0)
-
-		req, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
-		newStaleCtx := func() *filtertest.Context {
-			return &filtertest.Context{
-				FRequest:    req,
-				FBackendUrl: "https://origin.example", // present, but RFC mode must ignore it
-				FStateBag:   make(map[string]any),
-				FMetrics:    &metricstest.MockMetrics{},
-			}
-		}
-
-		ctx1 := newStaleCtx()
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=0, stale-while-revalidate=3600")
-		f.Response(ctx1)
-
-		time.Sleep(time.Millisecond)
-
-		var revalidatedHost string
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			revalidatedHost = req.URL.Host
-			return upstreamResponseCC(http.StatusOK, `{"data":"v2"}`, "max-age=0, stale-while-revalidate=3600"), nil
-		}
-
-		ctx2 := newStaleCtx()
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served")
-		}
-		if ctx2.FResponse.Header.Get("X-Cache-Status") != "STALE" {
-			t.Fatalf("expected STALE, got %q", ctx2.FResponse.Header.Get("X-Cache-Status"))
-		}
-		if revalidatedHost != "localhost:9090" {
-			t.Fatalf("revalidation request went to host %q, want the listener (localhost:9090); RFC mode must ignore BackendUrl()", revalidatedHost)
-		}
-	})
-}
-
 // TestRevalidationDispatch_RFCModeIgnoresBackendUrl is a direct unit test of
 // revalidationDispatch's mode gating, not an integration test through
 // Request()/Response() (see TestCacheFilter_Revalidation_RFCMode_StaleServedAndRevalidated
@@ -1078,41 +739,6 @@ func TestRevalidationDispatch_ForceModeUsesBackendUrl(t *testing.T) {
 	if gotReq != mutated {
 		t.Fatalf("rfcMode=false, BackendUrl set: should use ctx.Request() (filter-transformed), not ctx.OriginalRequest()")
 	}
-}
-
-func TestCacheFilter_RevalidationError_MetricIncremented(t *testing.T) {
-	url := newLocalBackend(t) + "/spaces/abc/entries/reval-err"
-	synctest.Test(t, func(t *testing.T) {
-
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-		mockMetrics := &metricstest.MockMetrics{}
-		f.metrics = mockMetrics
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
-		ctx1.FResponse = rsp
-		f.Response(ctx1)
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return nil, errors.New("upstream down")
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected STALE to be served")
-		}
-		mockMetrics.WithCounters(func(counters map[string]int64) {
-			if counters["cache.reval_error"] != 1 {
-				t.Errorf("expected reval_error==1, got %d", counters["cache.reval_error"])
-			}
-		})
-	})
 }
 
 func TestCacheFilter_ExpiresHeader_CapsOperatorTTL(t *testing.T) {
@@ -2115,50 +1741,6 @@ func TestCacheFilter_HopByHop_NotStored(t *testing.T) {
 	}
 }
 
-func TestCacheFilter_304Merge_HopByHop_NotMerged(t *testing.T) {
-	url := newLocalBackend(t) + "/path"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, 5*time.Minute, 10*time.Second, 10*time.Minute)
-		defer cleanup()
-		// 1. First request populates cache
-		rsp1 := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-		rsp1.Header.Set("ETag", `"v1"`)
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp1, nil }
-		ctx1 := newCtx(http.MethodGet, url, "")
-		proxyMiss(f, ctx1)
-
-		// 2. Sleep past TTL to make entry stale
-		time.Sleep(6 * time.Minute)
-
-		// 3. Second request triggers STALE serve + background revalidation
-		rsp304 := &http.Response{
-			StatusCode: http.StatusNotModified,
-			Header:     http.Header{},
-			Body:       http.NoBody,
-		}
-		rsp304.Header.Set("ETag", `"v2"`)
-		rsp304.Header.Set("Connection", "close")
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp304, nil }
-		ctx2 := newCtx(http.MethodGet, url, "")
-		proxyMiss(f, ctx2)
-
-		synctest.Wait() // wait for background revalidation goroutine
-
-		// 4. Read stored entry and check
-		key := ctx1.StateBag()[stateBagKey].(string)
-		entry, err := f.storage.Get(context.Background(), key)
-		if err != nil || entry == nil {
-			t.Fatal("expected entry after revalidation")
-		}
-		if entry.Header.Get("Connection") != "" {
-			t.Errorf("Connection should not be in stored entry after 304 merge")
-		}
-		if entry.ETag != `"v2"` {
-			t.Errorf("ETag should be updated to v2, got %q", entry.ETag)
-		}
-	})
-}
-
 func TestCacheFilter_Revalidate200_HopByHop_NotStored(t *testing.T) {
 	url := newLocalBackend(t) + "/path200"
 	synctest.Test(t, func(t *testing.T) {
@@ -2512,51 +2094,6 @@ func TestCacheFilter_ConditionalRequest_INM_Precedence_Over_IMS(t *testing.T) {
 	if ctx2.FResponse.StatusCode != http.StatusNotModified {
 		t.Errorf("expected 304 (INM wins over IMS), got %d", ctx2.FResponse.StatusCode)
 	}
-}
-
-func TestCacheFilter_ConditionalRequest_Stale_IfNoneMatch_304_AndRevalidates(t *testing.T) {
-	// Stale entries must also honour client If-None-Match per RFC 9111 §4.3.2.
-	// Background revalidation must still fire even when a 304 is served to the client.
-	url := newLocalBackend(t) + "/stale-cond"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, 100*time.Millisecond, time.Second, 500*time.Millisecond)
-		defer cleanup()
-		var revalFired atomic.Bool
-
-		// Prime the cache via Request+Response so the entry is stored with ETag "v1".
-		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
-		primeRsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-		primeRsp.Header.Set("ETag", `"v1"`)
-		ctx1.FResponse = primeRsp
-		f.Response(ctx1)
-
-		// Switch fetch to the revalidation stub (fires after the entry goes stale).
-		f.fetch = func(_ *http.Request) (*http.Response, error) {
-			revalFired.Store(true)
-			return upstreamResponseCC(http.StatusOK, "body2", "max-age=300"), nil
-		}
-
-		// Advance past TTL into SWR window (TTL=100ms, SWR=500ms).
-		time.Sleep(200 * time.Millisecond)
-
-		// Conditional request against stale entry.
-		ctx2 := newCtx(http.MethodGet, url, "")
-		ctx2.FRequest.Header.Set("If-None-Match", `"v1"`)
-		f.Request(ctx2)
-		if ctx2.FResponse == nil {
-			t.Fatal("expected response")
-		}
-		if ctx2.FResponse.StatusCode != http.StatusNotModified {
-			t.Errorf("expected 304 for stale conditional, got %d", ctx2.FResponse.StatusCode)
-		}
-
-		// Background revalidation must have fired.
-		synctest.Wait()
-		if !revalFired.Load() {
-			t.Error("expected background revalidation to fire even when 304 served")
-		}
-	})
 }
 
 // RFC 9111 §5.2.1 max-stale and min-fresh request directive tests.
@@ -3017,96 +2554,6 @@ func TestCacheFilter_PureRFCMode_ZeroArgs_NoUpstreamDirective_NotCached(t *testi
 	}
 }
 
-func TestCacheFilter_RevalDropped_WhenQueueFull(t *testing.T) {
-	// Verify that reval_dropped is incremented when the revalJobs channel is at
-	// capacity and a stale-while-revalidate request tries to enqueue a job.
-	//
-	// Strategy:
-	//  1. Wire f.fetch to block until we release it, so the worker goroutine is
-	//     stuck inside doRevalidate as soon as it picks up its first job.
-	//  2. Pre-send one dummy job to wake the worker and block it on fetch.
-	//  3. Fill the remaining revalQueueSize-1 slots with dummy jobs, saturating
-	//     the channel (worker is blocked and cannot drain).
-	//  4. Seed the cache directly with a backdated stale entry (past TTL, inside
-	//     SWR window) so no real upstream call is needed to populate the cache.
-	//  5. Make a GET — the stale path serves the entry and calls enqueueRevalidation;
-	//     the channel is full, so the default branch fires and increments reval_dropped.
-	//  6. Assert reval_dropped == 1.
-
-	f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
-	backend := newLocalBackend(t)
-
-	// Wire up a dedicated MockMetrics so we can inspect counters in isolation.
-	mockMetrics := &metricstest.MockMetrics{}
-	f.metrics = mockMetrics
-
-	// fetchBlocked gates the worker: it blocks until the test releases it.
-	// workerIn is signalled once the worker is confirmed to be inside fetch.
-	fetchBlocked := make(chan struct{})
-	workerIn := make(chan struct{}, 1)
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		select {
-		case workerIn <- struct{}{}: // signal first entry only (buffered size 1)
-		default:
-		}
-		<-fetchBlocked // block until test closes this channel
-		return nil, errors.New("blocked fetch")
-	}
-
-	// Send one job so the worker goroutine wakes and blocks inside fetch.
-	dummyReq, _ := http.NewRequest(http.MethodGet, backend+"/dummy", nil)
-	f.revalJobs <- revalJob{key: "dummy-wake", req: dummyReq, filter: f}
-
-	// Wait for the worker to confirm it is inside fetch — no timing guesswork.
-	<-workerIn
-
-	// Worker has consumed the dummy job from the channel (0/256 slots occupied)
-	// and is now blocked in fetch. Fill all revalQueueSize slots so the channel
-	// is at capacity; the worker cannot drain while it is stuck in fetch.
-	for i := range revalQueueSize {
-		r, _ := http.NewRequest(http.MethodGet, backend+"/fill", nil)
-		f.revalJobs <- revalJob{key: "fill-" + strconv.Itoa(i), req: r}
-	}
-
-	// Inject a stale entry directly into storage. CreatedAt is backdated so
-	// IsStale(now) returns true (past TTL) and IsUsable(now) returns true (within SWR).
-	url := backend + "/spaces/abc/entries/reval-dropped"
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	key := cacheKey("" /* routeID */, req, nil)
-	staleEntry := &Entry{
-		StatusCode:           http.StatusOK,
-		Header:               http.Header{"Content-Type": {"application/json"}},
-		Payload:              []byte(`{"data":"stale"}`),
-		CreatedAt:            time.Now().Add(-10 * time.Millisecond), // well past 1ms TTL
-		TTL:                  time.Millisecond,
-		StaleWhileRevalidate: time.Hour, // still inside SWR window
-	}
-	if err := f.storage.Set(context.Background(), key, staleEntry); err != nil {
-		t.Fatalf("failed to seed stale entry: %v", err)
-	}
-
-	// Make the GET request. The filter finds the stale entry, serves it, and
-	// calls enqueueRevalidation. The channel is full — reval_dropped fires.
-	ctx := newCtx(http.MethodGet, url, "")
-	ctx.FMetrics = mockMetrics
-	f.Request(ctx)
-
-	if !ctx.FServed {
-		t.Fatal("expected stale entry to be served when revalJobs queue is full")
-	}
-	if ctx.FResponse.Header.Get("X-Cache-Status") != "STALE" {
-		t.Fatalf("expected X-Cache-Status: STALE, got %q", ctx.FResponse.Header.Get("X-Cache-Status"))
-	}
-	mockMetrics.WithCounters(func(counters map[string]int64) {
-		if counters["cache.reval_dropped"] != 1 {
-			t.Errorf("expected reval_dropped==1, got %d", counters["cache.reval_dropped"])
-		}
-	})
-
-	// Release the blocked worker so the test can clean up without leaking goroutines.
-	close(fetchBlocked)
-}
-
 func TestCacheSpec_FilterRegistry(t *testing.T) {
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
@@ -3154,93 +2601,6 @@ func TestCacheSpec_FilterRegistry(t *testing.T) {
 
 	if cf4 != cf5 {
 		t.Fatal("expected same instance for different keyHeaders order (should normalize), got different instances")
-	}
-}
-
-func TestCacheSpec_FilterRegistry_InFlightJobsSurviveRebuild(t *testing.T) {
-	// Verify that the spec-level revalidation worker continues to drain jobs
-	// even when CreateFilter is called again (simulating a route rebuild).
-	// The registry returns the same cacheFilter instance, so in-flight jobs
-	// targeting that instance are unaffected by the rebuild.
-
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	backend := newLocalBackend(t)
-
-	// Create initial filter with blocking fetch stub (same pattern as TestCacheFilter_RevalDropped_WhenQueueFull).
-	f1, err := spec.CreateFilter([]any{"5m", "15s", "30s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cf1 := f1.(*cacheFilter)
-
-	// Block the worker on the first job.
-	fetchBlocked := make(chan struct{})
-	workerIn := make(chan struct{}, 1)
-	cf1.fetch = func(req *http.Request) (*http.Response, error) {
-		select {
-		case workerIn <- struct{}{}: // signal first entry only
-		default:
-		}
-		<-fetchBlocked // block until test closes this
-		return nil, errors.New("blocked fetch")
-	}
-
-	// Send a dummy job to wake and block the worker inside fetch.
-	dummyReq, _ := http.NewRequest(http.MethodGet, backend+"/dummy", nil)
-	cf1.revalJobs <- revalJob{key: "dummy-wake", req: dummyReq, filter: cf1}
-
-	// Wait for worker to confirm it is inside fetch.
-	<-workerIn
-
-	// Inject a stale entry so the next GET will trigger revalidation.
-	url := backend + "/spaces/abc/entries/in-flight-rebuild"
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	key := cacheKey("" /* routeID */, req, nil)
-	staleEntry := &Entry{
-		StatusCode:           http.StatusOK,
-		Header:               http.Header{"Content-Type": {"application/json"}},
-		Payload:              []byte(`{"data":"stale"}`),
-		CreatedAt:            time.Now().Add(-10 * time.Millisecond),
-		TTL:                  time.Millisecond,
-		StaleWhileRevalidate: time.Hour,
-	}
-	if err := cf1.storage.Set(context.Background(), key, staleEntry); err != nil {
-		t.Fatalf("failed to seed stale entry: %v", err)
-	}
-
-	// Make a GET request to enqueue a revalidation job.
-	ctx1 := newCtx(http.MethodGet, url, "")
-	cf1.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected stale entry to be served")
-	}
-
-	// Simulate a route rebuild: call CreateFilter again with identical args.
-	// The registry should return the same cf instance.
-	f2, err := spec.CreateFilter([]any{"5m", "15s", "30s"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cf2 := f2.(*cacheFilter)
-
-	if cf1 != cf2 {
-		t.Fatal("expected registry to return same instance on rebuild")
-	}
-
-	// Unblock the worker so it can process the pending revalidation job.
-	close(fetchBlocked)
-
-	// Make another GET after a brief delay to allow the worker to finish.
-	// Since the job failed (blocked fetch returns error), the entry will not
-	// be updated. But the test demonstrates that the worker continued draining
-	// despite the rebuild. If it had stopped, the second GET would be served
-	// stale without a revalidation attempt being enqueued.
-	time.Sleep(10 * time.Millisecond)
-	ctx2 := newCtx(http.MethodGet, url, "")
-	cf2.Request(ctx2)
-	if !ctx2.FServed {
-		t.Fatal("expected entry to be served after rebuild (job draining continued)")
 	}
 }
 
@@ -3353,6 +2713,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultStale(t *testing.T) {
 	time.Sleep(2 * time.Second) // past the 1s TTL, still within the 5s SWR window
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
+	ctx2.FRequest.Header.Set("Cache-Control", "max-stale=60") // an expired entry is a miss unless the client accepts stale
 	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected STALE response")
@@ -3957,101 +3318,6 @@ func TestCacheFilter_Response_StorageSetError(t *testing.T) {
 		if counters["cache.storage_error"] != 0 {
 			t.Errorf("expected no cache.storage_error (backend unattributable here), got %d", counters["cache.storage_error"])
 		}
-	})
-}
-
-func TestCacheFilter_Revalidate_304_EntryEvicted(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-304-evicted"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
-		rsp.Header.Set("ETag", `"v1"`)
-		ctx1.FResponse = rsp
-		f.Response(ctx1)
-
-		// Evict the entry from storage before revalidation fires
-		key := ctx1.StateBag()[stateBagKey].(string)
-		if err := f.storage.Delete(context.Background(), key); err != nil {
-			t.Fatalf("Delete: %v", err)
-		}
-
-		// Set fetch to return 304 — doRevalidate will find the entry is gone
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusNotModified,
-				Header:     http.Header{"ETag": {`"v1"`}},
-				Body:       http.NoBody,
-			}, nil
-		}
-
-		// Advance past TTL to enter SWR window → triggers stale serve + background revalidation
-		time.Sleep(2 * time.Millisecond)
-
-		// Insert the entry back so the stale serve can find it
-		staleEntry := &Entry{
-			StatusCode:           http.StatusOK,
-			Header:               http.Header{"Content-Type": {"application/json"}, "ETag": {`"v1"`}},
-			Payload:              []byte(`{"data":"v1"}`),
-			CreatedAt:            time.Now().Add(-2 * time.Millisecond),
-			TTL:                  time.Millisecond,
-			StaleWhileRevalidate: time.Hour,
-			ETag:                 `"v1"`,
-		}
-		if err := f.storage.Set(context.Background(), key, staleEntry); err != nil {
-			t.Fatalf("Set stale entry: %v", err)
-		}
-
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry served while revalidation fires in background")
-		}
-		// The 304 with evicted-entry path must not panic; doRevalidate logs and returns
-	})
-}
-
-func TestCacheFilter_Revalidate_BodyReadError(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-body-err"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-		mockMetrics := &metricstest.MockMetrics{}
-		f.metrics = mockMetrics
-
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
-		f.Response(ctx1)
-
-		// Fetch returns a 200 with an erroring body
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=300"}},
-				Body:       errReader{},
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale to be served")
-		}
-		mockMetrics.WithCounters(func(counters map[string]int64) {
-			if counters["cache.reval_error"] == 0 {
-				t.Error("expected cache.reval_error incremented on body read failure in doRevalidate")
-			}
-		})
 	})
 }
 
@@ -4890,60 +4156,6 @@ func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
 		}
 		if string(after.Payload) != string(before.Payload) {
 			t.Fatalf("RFC 9111 §3.5: Authorization-bearing, non-public revalidation must not overwrite the entry; got %q", after.Payload)
-		}
-	})
-}
-
-// TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored verifies the
-// Authorization/public guard applies in doRevalidate even in force mode, where
-// the operator-trust override exempts private/no-store but not this check.
-func TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-force-auth-not-public"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-			}, nil
-		}
-		ctx1 := newCtx("GET", url, "")
-		proxyMiss(f, ctx1)
-		synctest.Wait()
-
-		key := ctx1.StateBag()[stateBagKey].(string)
-		before, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || before == nil {
-			t.Fatalf("expected seeded entry, got err=%v entry=%v", err, before)
-		}
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2-must-not-be-stored"}`)),
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "Bearer secret")
-		proxyMiss(f, ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served while revalidation runs")
-		}
-
-		after, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || after == nil {
-			t.Fatalf("entry should still exist: err=%v entry=%v", err, after)
-		}
-		if string(after.Payload) != string(before.Payload) {
-			t.Fatalf("force mode: Authorization/public guard must still apply in doRevalidate; got %q", after.Payload)
 		}
 	})
 }

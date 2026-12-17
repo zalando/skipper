@@ -106,8 +106,10 @@ func (f *cacheFilter) lead(ctx filters.FilterContext, key string, fl *flight) {
 
 // flightMiss handles a miss: the first request per key leads and goes through
 // the proxy, the others wait for its flight, bounded by the max wait and by
-// their own request context, and then read storage again.
-func (f *cacheFilter) flightMiss(ctx filters.FilterContext, key string) {
+// their own request context, and then read storage again. When the wait times
+// out and stored is the expired entry for the key, the follower is served it
+// (STALE) instead of going to the backend; stored is nil on a cold miss.
+func (f *cacheFilter) flightMiss(ctx filters.FilterContext, key string, stored *Entry, reqDir requestCacheDirectives) {
 	if ctx.Request().Method != http.MethodGet {
 		return
 	}
@@ -137,6 +139,9 @@ func (f *cacheFilter) flightMiss(ctx filters.FilterContext, key string) {
 	case <-timer.C:
 		bag[stateBagFlightGaveUp] = true
 		f.metrics.IncCounter("cache.flight_wait_timeout")
+		if stored != nil && f.serveStored(ctx, stored, reqDir) {
+			f.metrics.IncCounter("cache.flight_wait_stale")
+		}
 		return
 	}
 	switch fl.outcome {

@@ -236,6 +236,10 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 
 	cf.fetch = s.client.Do
 	s.filters[fk] = cf
+	if swr != 0 {
+		// Once per distinct filter configuration: instances are shared via s.filters.
+		log.Warnf("cache: the swrWindow argument (%v) is deprecated and no longer enables stale-while-revalidate; an expired entry is a miss. It only extends how long the expired copy is kept for followers whose wait timed out", swr)
+	}
 	return cf, nil
 }
 
@@ -273,7 +277,9 @@ func parseForceModeArgs(args []any) (c forceModeConfig, err error) {
 		return forceModeConfig{}, fmt.Errorf("cache: arg 1 (errorTTL): %v: %w", err, filters.ErrInvalidFilterParameters)
 	}
 
-	c.swr, err = toDuration(args[2])
+	// swrWindow is deprecated: "0s" means unused and is valid (see the
+	// deprecation warning, which is only logged for non-zero values).
+	c.swr, err = toDurationAllowZero(args[2])
 	if err != nil {
 		return forceModeConfig{}, fmt.Errorf("cache: arg 2 (swrWindow): %v: %w", err, filters.ErrInvalidFilterParameters)
 	}
@@ -412,9 +418,9 @@ func (f *cacheFilter) updateLRUBytesGauge(ctx filters.FilterContext) {
 }
 
 // Request checks the cache. On a hit it calls ctx.Serve() to short-circuit the
-// backend roundtrip. On a stale hit it serves stale and fires a background
-// revalidation. On a miss it stores the computed key in the state bag so
-// Response() can populate the cache.
+// backend roundtrip. An expired entry is a miss, see flightMiss. On a miss it
+// stores the computed key in the state bag so Response() can populate the
+// cache.
 func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	behavior := behaviorFor(ctx.Request().Method)
 	if behavior == methodBypass {
@@ -474,61 +480,30 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		// Cold miss: fall through to the proxy, which applies the filters written
 		// after cache() and the backend handling. Response() stores the result.
 		// Concurrent misses on the same key wait for the leader's flight.
-		f.flightMiss(ctx, key)
+		f.flightMiss(ctx, key, nil, reqDir)
 		return
 	}
 
-	rsp := &http.Response{
-		StatusCode: entry.StatusCode,
-		Header:     entry.Header.Clone(),
-		Body:       io.NopCloser(bytes.NewReader(entry.Payload)),
-	}
-
-	now := time.Now()
-	pastTTL := now.After(entry.CreatedAt.Add(entry.TTL))
-	if entry.IsStale(now) {
-		d := parseCacheControl(entry.Header)
-		if d.mustRevalidate || d.proxyRevalidate || d.noCache || d.sMaxAge >= 0 {
+	// An expired entry is a miss: the first request refreshes it through the
+	// proxy, concurrent ones wait for it and, if the wait times out, are served
+	// the stored copy (see flightMiss). With only-if-cached the stored copy is
+	// served right away, the origin must not be contacted.
+	if time.Now().After(entry.CreatedAt.Add(entry.TTL)) {
+		if reqDir.onlyIfCached {
+			if !f.serveStored(ctx, entry, reqDir) {
+				ctx.Serve(&http.Response{
+					StatusCode: http.StatusGatewayTimeout,
+					Header:     http.Header{cacheStatusHeader: {cacheStatusMiss}},
+					Body:       http.NoBody,
+				})
+			}
 			return
 		}
-		// RFC 9111 §5.2.1 max-stale.
-		if reqDir.maxStale >= 0 {
-			staleness := time.Since(entry.CreatedAt) - entry.TTL
-			if staleness > time.Duration(reqDir.maxStale)*time.Second {
-				return
-			}
-		}
-		rsp.Header.Set(cacheStatusHeader, cacheStatusStale)
-		tagSpan(ctx, cacheStatusStale, -1)
-		setAgeHeader(rsp, entry, now)
-		f.metrics.IncCounter("cache.stale")
-		if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-			p.IncCacheResult("stale", statusCodeClass(entry.StatusCode))
-		}
-		f.updateLRUBytesGauge(ctx)
-		method := ctx.Request().Method
-		if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
-			notModified := &http.Response{
-				StatusCode: http.StatusNotModified,
-				Header:     rsp.Header.Clone(),
-				Body:       http.NoBody,
-				Request:    ctx.Request(), // link response to originating request per net/http convention
-			}
-			ctx.Serve(notModified)
-			revalReq, backendURL, outgoingHost := revalidationDispatch(ctx, f.rfcMode)
-			f.enqueueRevalidation(key, revalReq, backendURL, outgoingHost)
+		// A client that accepts stale responses (max-stale) gets the stored copy.
+		if reqDir.maxStale >= 0 && f.serveStored(ctx, entry, reqDir) {
 			return
 		}
-		ctx.Serve(headBodyOmitted(method, rsp))
-		revalReq, backendURL, outgoingHost := revalidationDispatch(ctx, f.rfcMode)
-		f.enqueueRevalidation(key, revalReq, backendURL, outgoingHost)
-		return
-	}
-
-	// Entry is past TTL+SWR but still in storage (kept alive by stale-if-error window).
-	// Treat as a miss so the upstream is hit; Response() will apply stale-if-error on 5xx.
-	if pastTTL {
-		f.flightMiss(ctx, key)
+		f.flightMiss(ctx, key, entry, reqDir)
 		return
 	}
 
@@ -541,6 +516,11 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		}
 	}
 
+	rsp := &http.Response{
+		StatusCode: entry.StatusCode,
+		Header:     entry.Header.Clone(),
+		Body:       io.NopCloser(bytes.NewReader(entry.Payload)),
+	}
 	rsp.Header.Set(cacheStatusHeader, cacheStatusHit)
 	tagSpan(ctx, cacheStatusHit, max(0, entry.TTL-time.Since(entry.CreatedAt)).Milliseconds())
 	setAgeHeader(rsp, entry, time.Now())
@@ -561,6 +541,49 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		return
 	}
 	ctx.Serve(headBodyOmitted(method, rsp))
+}
+
+// serveStored serves an expired entry labelled STALE, without any refresh. It
+// reports false, and serves nothing, when the entry must not be served stale:
+// the response forbids it or the client's max-stale does not allow it.
+func (f *cacheFilter) serveStored(ctx filters.FilterContext, entry *Entry, reqDir requestCacheDirectives) bool {
+	d := parseCacheControl(entry.Header)
+	if d.mustRevalidate || d.proxyRevalidate || d.noCache || d.sMaxAge >= 0 {
+		return false
+	}
+	// RFC 9111 §5.2.1 max-stale.
+	if reqDir.maxStale >= 0 {
+		staleness := time.Since(entry.CreatedAt) - entry.TTL
+		if staleness > time.Duration(reqDir.maxStale)*time.Second {
+			return false
+		}
+	}
+	now := time.Now()
+	rsp := &http.Response{
+		StatusCode: entry.StatusCode,
+		Header:     entry.Header.Clone(),
+		Body:       io.NopCloser(bytes.NewReader(entry.Payload)),
+	}
+	rsp.Header.Set(cacheStatusHeader, cacheStatusStale)
+	tagSpan(ctx, cacheStatusStale, -1)
+	setAgeHeader(rsp, entry, now)
+	f.metrics.IncCounter("cache.stale")
+	if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
+		p.IncCacheResult("stale", statusCodeClass(entry.StatusCode))
+	}
+	f.updateLRUBytesGauge(ctx)
+	method := ctx.Request().Method
+	if behaviorFor(method) == methodCacheable && evaluateConditionals(ctx.Request(), entry) {
+		ctx.Serve(&http.Response{
+			StatusCode: http.StatusNotModified,
+			Header:     rsp.Header.Clone(),
+			Body:       http.NoBody,
+			Request:    ctx.Request(), // link response to originating request per net/http convention
+		})
+		return true
+	}
+	ctx.Serve(headBodyOmitted(method, rsp))
+	return true
 }
 
 // Checks if this response can be persisted, or handed to a party
@@ -1309,6 +1332,22 @@ func toDuration(v any) (time.Duration, error) {
 	}
 	if d <= 0 {
 		return 0, fmt.Errorf("duration must be positive, got %v", d)
+	}
+	return d, nil
+}
+
+// toDurationAllowZero is like toDuration but also accepts zero.
+func toDurationAllowZero(v any) (time.Duration, error) {
+	s, ok := v.(string)
+	if !ok {
+		return 0, fmt.Errorf("expected string, got %T", v)
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("duration must not be negative, got %v", d)
 	}
 	return d, nil
 }

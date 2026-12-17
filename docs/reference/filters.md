@@ -4273,17 +4273,15 @@ then goes to the backend on its own; responses that are not cacheable
 client's conditional request cannot turn the response that is stored for
 everybody into a `304`.
 
-Stale-while-revalidate (SWR): a stale entry within the SWR window is served
-immediately while a background fetch refreshes the entry. The SWR window's source depends on the mode: in force mode it's
-the operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
-own [`stale-while-revalidate`](https://www.rfc-editor.org/rfc/rfc5861#section-3)
-`Cache-Control` directive — if the upstream never sends that directive, RFC-mode
-entries have no SWR window and simply expire at TTL. The background fetch is
-dispatched directly to the route's backend when possible (force mode with a
-static backend), otherwise it loops back through skipper's own listener; see
-`cache.reval_backend_dispatch` in the
-[operation guide](../operation/operation.md#cache) for the observability
-difference between the two.
+**Expiry.** An expired entry is a miss: there is no stale-while-revalidate and no
+background refresh. The first request after expiry (the leader) is forwarded by the
+proxy and stores the new response; concurrent requests wait for it as described above.
+If the wait runs out (5 seconds by default) and the expired copy is still stored, the
+waiting request is served that copy with `X-Cache-Status: STALE` and an `Age` header,
+otherwise it goes to the backend itself. A response that forbids serving stale
+(`must-revalidate`, `proxy-revalidate`, `no-cache`, `s-maxage`) is never served this
+way. With a healthy origin nobody is served stale: waiting requests get the leader's
+fresh result.
 
 Proxy errors (backend not reachable, backend timeout, open circuit breaker)
 are never stored, and a request waiting for the failed leader takes over as
@@ -4305,7 +4303,7 @@ Force-mode-only parameters (3–5 arguments):
 
 * `ttl` – freshness duration for 200 responses (string, e.g. `"5m"`)
 * `errorTTL` – freshness duration for 404/5xx responses (string)
-* `swrWindow` – stale-while-revalidate window after TTL expires (string)
+* `swrWindow` – deprecated and ignored: it no longer enables stale-while-revalidate and Skipper logs a warning when it is not `0`. The argument stays for compatibility with existing routes; use `0s`. A non-zero value still extends how long the expired copy is kept in storage for the fallback above (like `staleIfError`) (string)
 * `staleIfError` – optional; how long a stale entry may be served on upstream
   5xx (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861))
 
@@ -4317,16 +4315,16 @@ RFC mode — upstream `Cache-Control` is authoritative:
 -> cache() -> "https://cdn.example.org"
 ```
 
-Force mode — 5 minute TTL, 15 second error TTL, 30 second SWR window:
+Force mode — 5 minute TTL, 15 second error TTL (the third argument, `swrWindow`, is deprecated):
 
 ```
--> cache("5m", "15s", "30s") -> "https://cdn.example.org"
+-> cache("5m", "15s", "0s") -> "https://cdn.example.org"
 ```
 
 Force mode with stale-if-error fallback:
 
 ```
--> cache("5m", "15s", "30s", "60s") -> "https://cdn.example.org"
+-> cache("5m", "15s", "0s", "60s") -> "https://cdn.example.org"
 ```
 
 Force mode with per-tenant cache key isolation:
@@ -4383,6 +4381,5 @@ matching the same key. It has no awareness of other filters in the chain.
   response before enabling force mode on any authenticated route.
 
 !!! note
-    `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): stale entries
-    stored under `s-maxage` are never served without revalidation, regardless of
-    the SWR window.
+    `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): expired entries
+    stored under `s-maxage` are never served stale.
