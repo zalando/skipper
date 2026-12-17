@@ -21,6 +21,7 @@ import (
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/proxy/proxytest"
 
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/valkey-io/valkey-go"
 )
 
@@ -3522,7 +3523,7 @@ func TestCreateFilter_InvalidArgs_SWR(t *testing.T) {
 		args []any
 	}{
 		{"bad swrWindow string", []any{"5m", "15s", "bad"}},
-		{"zero swrWindow", []any{"5m", "15s", "0s"}},
+		{"negative swrWindow", []any{"5m", "15s", "-1s"}},
 		{"non-string swrWindow", []any{"5m", "15s", 30}},
 	}
 	for _, tc := range cases {
@@ -3531,6 +3532,36 @@ func TestCreateFilter_InvalidArgs_SWR(t *testing.T) {
 				t.Fatal("expected error for bad swrWindow arg")
 			}
 		})
+	}
+}
+
+// The swrWindow argument is deprecated; "0s" is the documented way to say
+// "unused" and must be accepted, ignored and not warned about.
+func TestCreateFilter_ZeroSWRWindowIsValid(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
+	t.Cleanup(func() { spec.(*cacheSpec).Close() })
+
+	for _, args := range [][]any{
+		{"1m", "10s", "0s"},
+		{"1m", "10s", "0s", "30s"},
+		{"1m", "10s", "0s", "30s", "Authorization"},
+	} {
+		f, err := spec.CreateFilter(args)
+		if err != nil {
+			t.Fatalf("CreateFilter(%v): %v", args, err)
+		}
+		cf := f.(*cacheFilter)
+		if cf.swrWindow != 0 {
+			t.Fatalf("CreateFilter(%v): swrWindow = %v, want 0", args, cf.swrWindow)
+		}
+	}
+	for _, e := range hook.AllEntries() {
+		if strings.Contains(e.Message, "swrWindow") {
+			t.Fatalf("unexpected deprecation warning for zero swrWindow: %q", e.Message)
+		}
 	}
 }
 
