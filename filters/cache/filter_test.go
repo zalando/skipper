@@ -1610,7 +1610,7 @@ func TestCacheFilter_SafeMethod_DoesNotInvalidate(t *testing.T) {
 	}
 }
 
-func TestCacheFilter_AuthorizationSafety_BlockedWithoutPermission(t *testing.T) {
+func TestCacheFilter_AuthorizationSafety_IsolatedPerCredential(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
 	url := newLocalBackend(t) + "/spaces/abc/entries/auth-safety"
 
@@ -1621,8 +1621,19 @@ func TestCacheFilter_AuthorizationSafety_BlockedWithoutPermission(t *testing.T) 
 
 	ctx2 := newCtx("GET", url, "Bearer secret")
 	f.Request(ctx2)
-	if ctx2.FServed {
-		t.Fatal("response to Auth request without Cache-Control: public must not be cached")
+	if !ctx2.FServed {
+		t.Fatal("authorized response must be stored for the same credential")
+	}
+	body, _ := io.ReadAll(ctx2.FResponse.Body)
+	if string(body) != `{"data":"private"}` {
+		t.Fatalf("unexpected body %q", body)
+	}
+	for _, other := range []string{"Bearer other", ""} {
+		ctx3 := newCtx("GET", url, other)
+		f.Request(ctx3)
+		if ctx3.FServed {
+			t.Fatalf("Authorization %q must not receive a response stored for a different credential", other)
+		}
 	}
 }
 
@@ -5203,11 +5214,11 @@ func TestCacheFilter_StoreDecision(t *testing.T) {
 		{"rfc mode, no-store: not stored", true, nil, "", "no-store", false},
 		{"force mode, private: stored anyway (operator override)", false, nil, "", "private, max-age=0", true},
 		{"force mode, no-store: stored anyway (operator override)", false, nil, "", "no-store", true},
-		{"rfc mode, Authorization without public: not stored", true, nil, "Bearer x", "max-age=300", false},
+		{"rfc mode, Authorization without public: stored, keyed by credential", true, nil, "Bearer x", "max-age=300", true},
 		{"rfc mode, Authorization with public: stored", true, nil, "Bearer x", "public, max-age=300", true},
 		{"rfc mode, Authorization with must-revalidate: stored", true, nil, "Bearer x", "must-revalidate, max-age=300", true},
 		{"rfc mode, Authorization already in keyHeaders: stored despite non-public", true, []string{"Authorization"}, "Bearer x", "max-age=300", true},
-		{"force mode, Authorization without public: not stored (unconditional guard)", false, nil, "Bearer x", "", false},
+		{"force mode, Authorization without public: stored, keyed by credential", false, nil, "Bearer x", "", true},
 		{"force mode, Authorization in keyHeaders: stored despite non-public", false, []string{"Authorization"}, "Bearer x", "", true},
 	}
 	for _, tc := range tests {
@@ -5268,7 +5279,7 @@ func TestCacheFilter_Coalesce_LeaderNeverRefetches(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": {"text/plain"}, "Cache-Control": {"private, no-store"}},
-			Body:       io.NopCloser(strings.NewReader("body for " + req.Header.Get("Authorization"))),
+			Body:       io.NopCloser(strings.NewReader("body for " + req.Header.Get("X-User"))),
 		}, nil
 	}
 
@@ -5280,7 +5291,8 @@ func TestCacheFilter_Coalesce_LeaderNeverRefetches(t *testing.T) {
 		i := i
 		go func() {
 			defer wg.Done()
-			ctx := newCtx("GET", url, fmt.Sprintf("token-%d", i))
+			ctx := newCtx("GET", url, "shared")
+			ctx.FRequest.Header.Set("X-User", fmt.Sprintf("token-%d", i))
 			f.Request(ctx)
 			results[i] = ctx
 		}()
@@ -5475,112 +5487,74 @@ func TestCacheFilter_Coalesce_ForceMode_SharesDespitePrivate(t *testing.T) {
 	}
 }
 
-// TestCacheFilter_Revalidate_Authorization_NotStored verifies that a background
-// revalidation carrying the original Authorization header does not overwrite
-// the entry when the response isn't public/must-revalidate.
-func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-auth-not-public"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterRFCWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
+// TestCacheFilter_Revalidate_Authorization_StoredUnderOwnKey verifies that a
+// background revalidation carrying Authorization refreshes the entry stored
+// for that credential, even when the response isn't public/must-revalidate,
+// and never touches another credential's key.
+func TestCacheFilter_Revalidate_Authorization_StoredUnderOwnKey(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		rfc    bool
+		header http.Header // upstream headers; RFC mode seeds an immediately stale entry
+	}{
+		{"rfc mode", true, http.Header{"Cache-Control": {"max-age=0, stale-while-revalidate=3600"}, "Content-Type": {"application/json"}}},
+		{"force mode", false, http.Header{"Content-Type": {"application/json"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := newLocalBackend(t) + "/reval-auth-own-key"
+			synctest.Test(t, func(t *testing.T) {
+				newFilter := newTestFilterWithCleanup
+				if tc.rfc {
+					newFilter = newTestFilterRFCWithCleanup
+				}
+				f, cleanup := newFilter(t, time.Millisecond, 15*time.Second, time.Hour)
+				defer cleanup()
 
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-			}, nil
-		}
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		synctest.Wait()
+				respond := func(body string) func(*http.Request) (*http.Response, error) {
+					return func(*http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     tc.header.Clone(),
+							Body:       io.NopCloser(strings.NewReader(body)),
+						}, nil
+					}
+				}
+				f.fetch = respond(`{"data":"v1"}`)
+				ctx1 := newCtx("GET", url, "Bearer secret")
+				f.Request(ctx1)
+				synctest.Wait()
 
-		key := ctx1.StateBag()[stateBagKey].(string)
-		before, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || before == nil {
-			t.Fatalf("expected seeded entry, got err=%v entry=%v", err, before)
-		}
+				key := ctx1.StateBag()[stateBagKey].(string)
+				before, err := f.storage.Get(ctx1.FRequest.Context(), key)
+				if err != nil || before == nil {
+					t.Fatalf("expected seeded entry, got err=%v entry=%v", err, before)
+				}
 
-		// Background revalidation, triggered by a request carrying Authorization,
-		// returns a response that is not public/must-revalidate.
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2-must-not-be-stored"}`)),
-			}, nil
-		}
+				f.fetch = respond(`{"data":"v2"}`)
+				time.Sleep(2 * time.Millisecond) // entry is now stale
 
-		time.Sleep(2 * time.Millisecond) // entry is now stale
+				ctx2 := newCtx("GET", url, "Bearer secret")
+				f.Request(ctx2)
+				synctest.Wait()
+				if !ctx2.FServed {
+					t.Fatal("expected stale entry to be served while revalidation runs")
+				}
 
-		ctx2 := newCtx("GET", url, "Bearer secret")
-		f.Request(ctx2)
-		synctest.Wait()
+				after, err := f.storage.Get(ctx1.FRequest.Context(), key)
+				if err != nil || after == nil {
+					t.Fatalf("entry should still exist: err=%v entry=%v", err, after)
+				}
+				if string(after.Payload) != `{"data":"v2"}` {
+					t.Fatalf("revalidation should refresh the credential's own entry; got %q", after.Payload)
+				}
 
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served while revalidation runs")
-		}
-
-		after, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || after == nil {
-			t.Fatalf("entry should still exist: err=%v entry=%v", err, after)
-		}
-		if string(after.Payload) != string(before.Payload) {
-			t.Fatalf("RFC 9111 §3.5: Authorization-bearing, non-public revalidation must not overwrite the entry; got %q", after.Payload)
-		}
-	})
-}
-
-// TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored verifies the
-// Authorization/public guard applies in doRevalidate even in force mode, where
-// the operator-trust override exempts private/no-store but not this check.
-func TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-force-auth-not-public"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-			}, nil
-		}
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		synctest.Wait()
-
-		key := ctx1.StateBag()[stateBagKey].(string)
-		before, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || before == nil {
-			t.Fatalf("expected seeded entry, got err=%v entry=%v", err, before)
-		}
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2-must-not-be-stored"}`)),
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "Bearer secret")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served while revalidation runs")
-		}
-
-		after, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || after == nil {
-			t.Fatalf("entry should still exist: err=%v entry=%v", err, after)
-		}
-		if string(after.Payload) != string(before.Payload) {
-			t.Fatalf("force mode: Authorization/public guard must still apply in doRevalidate; got %q", after.Payload)
-		}
-	})
+				other := newCtx("GET", url, "Bearer other")
+				f.Request(other)
+				synctest.Wait()
+				if other.FServed && other.FResponse.Header.Get(cacheStatusHeader) != cacheStatusMiss {
+					t.Fatal("another credential must not be served the stored entry")
+				}
+			})
+		})
+	}
 }

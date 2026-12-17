@@ -12,12 +12,12 @@ import (
 // TestCoalesceCrossUserConfusion is the reporter's proof-of-concept for
 // GHSA-9hwf-c47m-j4pg, kept as a regression test.
 //
-// Two concurrent requests to the same URL carry different Authorization
-// credentials and land on the same cache key (Authorization not in
-// keyHeaders). The upstream response is `Cache-Control: private, no-store`.
+// Two concurrent requests to the same URL carry different credentials in a
+// header that is not part of the cache key (Cookie; Authorization is always
+// keyed) and land on the same cache key. The upstream response is `Cache-Control: private, no-store`.
 // Each requester must get its own fetch and its own body — never the other's.
 func TestCoalesceCrossUserConfusion(t *testing.T) {
-	// Pure RFC mode (0 args) => keyHeaders empty => Authorization NOT in the key,
+	// Pure RFC mode (0 args) => keyHeaders empty => Cookie NOT in the key,
 	// and private/no-store are honoured on the STORE path.
 	f := newTestFilterRFC(t, 0, 0, 0)
 
@@ -42,14 +42,16 @@ func TestCoalesceCrossUserConfusion(t *testing.T) {
 				"Content-Type":  {"text/plain"},
 				"Cache-Control": {"private, no-store"},
 			},
-			Body: io.NopCloser(strings.NewReader("PRIVATE_DATA_FOR=" + req.Header.Get("Authorization"))),
+			Body: io.NopCloser(strings.NewReader("PRIVATE_DATA_FOR=" + req.Header.Get("Cookie"))),
 		}, nil
 	}
 
 	const url = "https://api.example.com/account/me"
 
-	ctxA := newCtx("GET", url, "user-A-SECRET-TOKEN")
-	ctxB := newCtx("GET", url, "user-B-attacker-token")
+	ctxA := newCtx("GET", url, "")
+	ctxA.FRequest.Header.Set("Cookie", "user-A-SECRET-TOKEN")
+	ctxB := newCtx("GET", url, "")
+	ctxB.FRequest.Header.Set("Cookie", "user-B-attacker-token")
 
 	var wg sync.WaitGroup
 	wg.Add(2)

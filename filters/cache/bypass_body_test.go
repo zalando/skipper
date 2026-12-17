@@ -45,7 +45,7 @@ func TestCacheFilter_BypassBodyCancellation(t *testing.T) {
 					return
 				}
 				req.Body.Close()
-				if req.Header.Get("Authorization") == "leader" {
+				if req.Header.Get("X-Role") == "leader" {
 					close(leaderStarted)
 					<-releaseLeader
 					io.WriteString(server, "HTTP/1.1 200 OK\r\nCache-Control: private, no-store\r\nContent-Length: 6\r\nConnection: close\r\n\r\nleader")
@@ -69,14 +69,16 @@ func TestCacheFilter_BypassBodyCancellation(t *testing.T) {
 		f.fetch = func(req *http.Request) (*http.Response, error) {
 			fetches.Add(1)
 			rsp, err := fetch(req)
-			if err == nil && req.Header.Get("Authorization") == "follower" {
+			if err == nil && req.Header.Get("X-Role") == "follower" {
 				followerBody = &bypassCountingBody{ReadCloser: rsp.Body}
 				rsp.Body = followerBody
 			}
 			return rsp, err
 		}
-		leader := newCtx(http.MethodGet, "http://example.org/resource", "leader")
-		follower := newCtx(http.MethodGet, "http://example.org/resource", "follower")
+		leader := newCtx(http.MethodGet, "http://example.org/resource", "")
+		leader.FRequest.Header.Set("X-Role", "leader")
+		follower := newCtx(http.MethodGet, "http://example.org/resource", "")
+		follower.FRequest.Header.Set("X-Role", "follower")
 		ctx, cancel := context.WithCancel(follower.FRequest.Context())
 		defer cancel()
 		follower.FRequest = follower.FRequest.WithContext(ctx)
@@ -188,7 +190,7 @@ func testCacheFilterBypassBody(t *testing.T, method string, readErr, fetchErr er
 			fetches.Add(1)
 			body := followerBody
 			status := followerStatus
-			if req.Header.Get("Authorization") == "leader" {
+			if req.Header.Get("X-Role") == "leader" {
 				close(started)
 				<-release
 				body = leaderBody
@@ -203,8 +205,10 @@ func testCacheFilterBypassBody(t *testing.T, method string, readErr, fetchErr er
 			}, nil
 		}
 
-		leader := newCtx(method, "http://example.org/resource", "leader")
-		follower := newCtx(method, "http://example.org/resource", "follower")
+		leader := newCtx(method, "http://example.org/resource", "")
+		leader.FRequest.Header.Set("X-Role", "leader")
+		follower := newCtx(method, "http://example.org/resource", "")
+		follower.FRequest.Header.Set("X-Role", "follower")
 		span := mocktracer.New().StartSpan("follower").(*mocktracer.MockSpan)
 		defer span.Finish()
 		follower.FRequest = follower.FRequest.WithContext(opentracing.ContextWithSpan(follower.FRequest.Context(), span))
