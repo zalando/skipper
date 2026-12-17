@@ -157,3 +157,24 @@ func TestExpiry_RepeatedExpiries_OneOriginCallEach(t *testing.T) {
 	}
 	e.requireNoOpenFlights(t)
 }
+
+// The cache sends no requests of its own: an expired entry that nobody asks for
+// is not refreshed in the background, and the request that finds it expired is
+// the only one that reaches the origin.
+func TestExpiry_NoBackgroundRefresh(t *testing.T) {
+	o, calls := expiryOrigin(t, 0)
+	e := newFlightProxy(t, Options{}, nil, fmt.Sprintf(`r: * -> %s -> "%s";`, expiryArgsSWR, o.URL))
+	url := e.proxy.URL + "/x"
+	expiryPrime(t, e, url)
+	time.Sleep(time.Second)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("origin calls = %d, want 1: an expired entry must not be refreshed in the background", n)
+	}
+	if r := flightGet(&http.Client{}, url); r.cache != "MISS" || r.body != "v2" {
+		t.Fatalf("%+v", r)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("origin calls = %d, want 2", n)
+	}
+	e.requireNoOpenFlights(t)
+}

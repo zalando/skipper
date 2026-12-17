@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,7 +27,7 @@ import (
 
 func newTestFilterWithCleanup(t *testing.T, ttl, errorTTL, _ time.Duration, extra ...time.Duration) (*cacheFilter, func()) {
 	t.Helper()
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	args := []any{
 		ttl.String(),
 		errorTTL.String(),
@@ -39,11 +40,6 @@ func newTestFilterWithCleanup(t *testing.T, ttl, errorTTL, _ time.Duration, extr
 		t.Fatal(err)
 	}
 	cf := f.(*cacheFilter)
-	// Panic if fetch is called without a stub — tests must set cf.fetch
-	// if they exercise the cold-miss path.
-	cf.fetch = func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("no fetch stub set")
-	}
 	return cf, func() { spec.(*cacheSpec).Close() }
 }
 
@@ -60,15 +56,15 @@ func newTestFilter(t *testing.T, ttl, errorTTL, swrWindow time.Duration, extra .
 // but are ignored — pure RFC mode has no operator TTL.
 func newTestFilterRFCWithCleanup(t *testing.T, _, _, _ time.Duration, _ ...time.Duration) (*cacheFilter, func()) {
 	t.Helper()
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	f, err := spec.CreateFilter([]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cf := f.(*cacheFilter)
-	cf.fetch = func(*http.Request) (*http.Response, error) {
+	stubBackend(cf, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("no fetch stub set")
-	}
+	})
 	return cf, func() { spec.(*cacheSpec).Close() }
 }
 
@@ -97,7 +93,7 @@ func newCtxWithRoute(method, rawURL, authHeader, routeID string) *filtertest.Con
 }
 
 // newLocalBackend starts a throwaway local HTTP server and returns its URL.
-// cf.fetch is stubbed in every test that uses this, so the server is never
+// the backend is stubbed in every test that uses this, so the server is never
 // actually called — it exists only so tests don't reference real external hosts.
 func newLocalBackend(t *testing.T) string {
 	t.Helper()
@@ -156,7 +152,7 @@ func TestCacheFilter_MissAndHit(t *testing.T) {
 }
 
 func TestCacheFilter_KeyIsolationByAuthToken(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	fi, err := spec.CreateFilter([]any{"1m", "15s", "0s", "Authorization"})
 	if err != nil {
 		t.Fatal(err)
@@ -164,9 +160,9 @@ func TestCacheFilter_KeyIsolationByAuthToken(t *testing.T) {
 	f := fi.(*cacheFilter)
 
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	f.fetch = func(*http.Request) (*http.Response, error) {
+	stubBackend(f, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("no fetch stub set")
-	}
+	})
 	url := newLocalBackend(t) + "/spaces/abc/entries"
 
 	// Populate cache with token A.
@@ -286,7 +282,7 @@ func TestCacheFilter_Response_NoopIfStateBagKeyMissing(t *testing.T) {
 }
 
 func TestCreateFilter_InvalidArgs(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	cases := []struct {
 		name string
@@ -541,13 +537,13 @@ func TestCacheFilter_Metrics(t *testing.T) {
 		// does not get trapped inside the synctest bubble.
 		// Metrics passed via Options so f.metrics captures hit/miss/stale counters.
 		mockMetrics := &metricstest.MockMetrics{}
-		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second, Metrics: mockMetrics})
+		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second, Metrics: mockMetrics})
 		fi, err := spec.CreateFilter([]any{time.Millisecond.String(), (15 * time.Second).String(), time.Hour.String()})
 		if err != nil {
 			t.Fatal(err)
 		}
 		f := fi.(*cacheFilter)
-		f.fetch = func(*http.Request) (*http.Response, error) { return nil, errors.New("no fetch stub set") }
+		stubBackend(f, func(*http.Request) (*http.Response, error) { return nil, errors.New("no fetch stub set") })
 		defer spec.(*cacheSpec).Close()
 
 		// MISS: populate via Response() path
@@ -581,14 +577,14 @@ func TestCacheFilter_Metrics(t *testing.T) {
 		})
 
 		// STALE: advance past TTL but inside SWR window
-		f.fetch = func(req *http.Request) (*http.Response, error) {
+		stubBackend(f, func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusOK,
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
 			}, nil
-		}
+		})
 		time.Sleep(2 * time.Millisecond)
 
 		stale := newCtx("GET", url, "")
@@ -672,72 +668,6 @@ func TestCacheFilter_Vary_Star_NotCached(t *testing.T) {
 	f.Request(ctx2)
 	if ctx2.FServed {
 		t.Fatal("Vary: * response must not be cached")
-	}
-}
-
-// TestCacheFilter_Revalidation_UsesOriginalRequestPath guards against a bug where
-// background revalidation replayed ctx.Request() instead of ctx.OriginalRequest().
-// When an earlier filter (e.g. modPath) strips a path prefix before cache() runs,
-// ctx.Request() no longer carries the prefix the real route requires, so looping
-// the mutated request back through skipper's own router permanently fails to
-// match any route and the stale entry can never be refreshed. (RouteGroup
-// example: pathSubtree /api/contentful/ + modPath("^/api/contentful", "") before
-// cache().)
-//
-// TestRevalidationDispatch_RFCModeIgnoresBackendUrl is a direct unit test of
-// revalidationDispatch's mode gating, not an integration test through
-// Request()/Response() (see TestCacheFilter_Revalidation_RFCMode_StaleServedAndRevalidated
-// for that). RFC mode always ignores BackendUrl() because a Response()-filter
-// positioned after cache() could rewrite Cache-Control, and only the
-// self-loopback path sees that rewritten value before doRevalidate reads it.
-func TestRevalidationDispatch_RFCModeIgnoresBackendUrl(t *testing.T) {
-	req, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
-	ctx := &filtertest.Context{
-		FRequest:         req,
-		FOriginalRequest: req,
-		FBackendUrl:      "https://origin.example", // present, but RFC mode must ignore it
-		FOutgoingHost:    "origin.example",         // present, but RFC mode must ignore it too
-	}
-
-	gotReq, gotBackendURL, gotOutgoingHost := revalidationDispatch(ctx, true /* rfcMode */)
-
-	if gotBackendURL != "" {
-		t.Fatalf("rfcMode=true: got backendURL %q, want empty (must fall back to self-loopback)", gotBackendURL)
-	}
-	if gotOutgoingHost != "" {
-		t.Fatalf("rfcMode=true: got outgoingHost %q, want empty (self-loopback keeps the client-facing Host)", gotOutgoingHost)
-	}
-	if gotReq != req {
-		t.Fatalf("rfcMode=true: got a different request than revalidationRequest(ctx) would return")
-	}
-}
-
-// TestRevalidationDispatch_ForceModeUsesBackendUrl is the force-mode
-// counterpart: with a resolvable static backend, dispatch should go directly
-// there using ctx.Request() (not ctx.OriginalRequest()), since ctx.Request()
-// is what earlier filters already transformed into the backend-ready form.
-// It should also report ctx.OutgoingHost() as the Host header to send, not
-// the client-facing Host ctx.Request() still carries.
-func TestRevalidationDispatch_ForceModeUsesBackendUrl(t *testing.T) {
-	mutated, _ := http.NewRequest("GET", "http://backend.example/spaces/abc/entries", nil)
-	original, _ := http.NewRequest("GET", "http://backend.example/api/contentful/spaces/abc/entries", nil)
-	ctx := &filtertest.Context{
-		FRequest:         mutated,
-		FOriginalRequest: original,
-		FBackendUrl:      "https://origin.example",
-		FOutgoingHost:    "origin.example",
-	}
-
-	gotReq, gotBackendURL, gotOutgoingHost := revalidationDispatch(ctx, false /* rfcMode */)
-
-	if gotBackendURL != "https://origin.example" {
-		t.Fatalf("rfcMode=false, BackendUrl set: got backendURL %q, want %q", gotBackendURL, "https://origin.example")
-	}
-	if gotOutgoingHost != "origin.example" {
-		t.Fatalf("rfcMode=false, BackendUrl set: got outgoingHost %q, want %q", gotOutgoingHost, "origin.example")
-	}
-	if gotReq != mutated {
-		t.Fatalf("rfcMode=false, BackendUrl set: should use ctx.Request() (filter-transformed), not ctx.OriginalRequest()")
 	}
 }
 
@@ -914,7 +844,7 @@ func TestCacheFilter_NoCacheResponse_StoredWithZeroTTL(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 	url := newLocalBackend(t) + "/spaces/abc/entries/nc-stored"
 
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		// Use http.Header.Set to ensure canonical header key normalization.
 		hdr := http.Header{}
 		hdr.Set("Cache-Control", "no-cache")
@@ -926,7 +856,7 @@ func TestCacheFilter_NoCacheResponse_StoredWithZeroTTL(t *testing.T) {
 			Header:     hdr,
 			Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
 		}, nil
-	}
+	})
 
 	// First request: cold miss → fetch → must store with TTL=0.
 	ctx1 := newCtx("GET", url, "")
@@ -960,7 +890,7 @@ func TestCacheFilter_NoCacheResponse_ForceRevalidation(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/nc"
 
 	fetchCount := 0
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		fetchCount++
 		hdr := http.Header{}
 		hdr.Set("Cache-Control", "no-cache")
@@ -972,7 +902,7 @@ func TestCacheFilter_NoCacheResponse_ForceRevalidation(t *testing.T) {
 			Header:     hdr,
 			Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
 		}, nil
-	}
+	})
 
 	// First request: cold miss → fetch.
 	ctx1 := newCtx("GET", url, "")
@@ -1000,7 +930,7 @@ func TestCacheFilter_ProxyRevalidate_BlocksStale(t *testing.T) {
 		f := newTestFilter(t, 100*time.Millisecond, 15*time.Second, time.Hour)
 
 		fetchCount := 0
-		f.fetch = func(req *http.Request) (*http.Response, error) {
+		stubBackend(f, func(req *http.Request) (*http.Response, error) {
 			fetchCount++
 			return &http.Response{
 				Request:    &http.Request{}, // a backend response carries its request
@@ -1008,7 +938,7 @@ func TestCacheFilter_ProxyRevalidate_BlocksStale(t *testing.T) {
 				Header:     http.Header{"Cache-Control": {"proxy-revalidate"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
 			}, nil
-		}
+		})
 
 		// First request: cold miss → fetch → store.
 		ctx1 := newCtx("GET", url, "")
@@ -1042,7 +972,7 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 		f := newTestFilter(t, 100*time.Millisecond, 15*time.Second, time.Hour)
 
 		fetchCount := 0
-		f.fetch = func(req *http.Request) (*http.Response, error) {
+		stubBackend(f, func(req *http.Request) (*http.Response, error) {
 			fetchCount++
 			return &http.Response{
 				Request:    &http.Request{}, // a backend response carries its request
@@ -1050,7 +980,7 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 				Header:     http.Header{"Cache-Control": {"s-maxage=1"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
 			}, nil
-		}
+		})
 
 		ctx1 := newCtx("GET", url, "")
 		proxyMiss(f, ctx1)
@@ -1079,7 +1009,7 @@ func TestCacheFilter_MustRevalidate_ForcesRevalidationWhenStale(t *testing.T) {
 		f := newTestFilter(t, 100*time.Millisecond, 15*time.Second, time.Hour)
 
 		var fetchCount atomic.Int64
-		f.fetch = func(req *http.Request) (*http.Response, error) {
+		stubBackend(f, func(req *http.Request) (*http.Response, error) {
 			fetchCount.Add(1)
 			return &http.Response{
 				Request:    &http.Request{}, // a backend response carries its request
@@ -1087,7 +1017,7 @@ func TestCacheFilter_MustRevalidate_ForcesRevalidationWhenStale(t *testing.T) {
 				Header:     http.Header{"Cache-Control": {"must-revalidate"}, "Content-Type": {"application/json"}},
 				Body:       io.NopCloser(strings.NewReader(`{"v":1}`)),
 			}, nil
-		}
+		})
 
 		// First request: cold miss → fetch → store.
 		ctx1 := newCtx("GET", url, "")
@@ -1114,7 +1044,7 @@ func TestCacheFilter_MustRevalidate_ForcesRevalidationWhenStale(t *testing.T) {
 }
 
 func TestCacheFilter_SharedStorage_RouteIsolation(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 
 	makeFilter := func(t *testing.T) *cacheFilter {
@@ -1127,9 +1057,9 @@ func TestCacheFilter_SharedStorage_RouteIsolation(t *testing.T) {
 		// Default fetch stub returns an error so coalesce does not serve the
 		// request; this allows the test to distinguish a true cache HIT from a
 		// coalesced upstream fetch.
-		cf.fetch = func(*http.Request) (*http.Response, error) {
+		stubBackend(cf, func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no fetch stub set")
-		}
+		})
 		return cf
 	}
 
@@ -1257,16 +1187,16 @@ func TestCacheFilter_AgeHeader_RFC9111_CorrectFormula(t *testing.T) {
 		now := time.Now()
 		ctx1 := newCtx("GET", url, "")
 		// NOTE: for this test we need the response to go through the coalesce
-		// path (f.fetch stub), NOT the Response() path. Set up f.fetch to return
+		// path (stubBackend), NOT the Response() path. Set up the stub to return
 		// a response with Date=now-20s and Age=5.
-		f.fetch = func(r *http.Request) (*http.Response, error) {
+		stubBackend(f, func(r *http.Request) (*http.Response, error) {
 			rsp := upstreamResponse(http.StatusOK, `{"data":"v1"}`)
 			rsp.Header.Set("Cache-Control", "public, max-age=300")
 			rsp.Header.Set("Date", now.Add(-20*time.Second).UTC().Format(http.TimeFormat))
 			rsp.Header.Set("Age", "5")
 			return rsp, nil
-		}
-		proxyMiss(f, ctx1) // triggers coalesce -> f.fetch
+		})
+		proxyMiss(f, ctx1) // triggers coalesce -> the stub
 		// ctx1 is served by coalesce; advance time 10s
 		time.Sleep(10 * time.Second)
 		// Second request hits the cache
@@ -1288,7 +1218,7 @@ func TestCacheFilter_AgeHeader_RFC9111_ResponseDelay(t *testing.T) {
 		f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 
 		ctx1 := newCtx("GET", url, "")
-		f.fetch = func(r *http.Request) (*http.Response, error) {
+		stubBackend(f, func(r *http.Request) (*http.Response, error) {
 			// Simulate 5s of response delay (inside synctest, time.Sleep is instant).
 			time.Sleep(5 * time.Second)
 			now := time.Now()
@@ -1296,8 +1226,8 @@ func TestCacheFilter_AgeHeader_RFC9111_ResponseDelay(t *testing.T) {
 			rsp.Header.Set("Cache-Control", "public, max-age=300")
 			rsp.Header.Set("Date", now.UTC().Format(http.TimeFormat))
 			return rsp, nil
-		}
-		proxyMiss(f, ctx1) // triggers coalesce -> f.fetch (5s delay simulated)
+		})
+		proxyMiss(f, ctx1) // triggers coalesce -> the stub (5s delay simulated)
 		// Serve immediately after, no additional time sleep
 		ctx2 := newCtx("GET", url, "")
 		proxyMiss(f, ctx2)
@@ -1352,10 +1282,10 @@ func TestCacheFilter_HEAD_ServedWithEmptyBody(t *testing.T) {
 
 	// Populate via GET (goes through proxy fall-through path).
 	ctx1 := newCtx("GET", url, "")
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		return rsp, nil
-	}
+	})
 	proxyMiss(f, ctx1)
 
 	// HEAD request must be served from cache with empty body.
@@ -1382,11 +1312,11 @@ func TestCacheFilter_HEAD_200_FreshensStoredEntry(t *testing.T) {
 
 	// Populate via GET with ETag "v1".
 	ctx1 := newCtx("GET", url, "")
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		rsp.Header.Set("ETag", `"v1"`)
 		return rsp, nil
-	}
+	})
 	proxyMiss(f, ctx1)
 
 	// HEAD request: served from cache (FServed=true), but we also call Response()
@@ -1439,12 +1369,12 @@ func TestCacheFilter_HeuristicFreshness_NoExplicitTTL(t *testing.T) {
 
 		now := time.Now()
 		ctx1 := newCtx("GET", url, "")
-		f.fetch = func(r *http.Request) (*http.Response, error) {
+		stubBackend(f, func(r *http.Request) (*http.Response, error) {
 			rsp := upstreamResponse(http.StatusOK, `{"data":"heuristic"}`)
 			// No Cache-Control, no Expires. Last-Modified = 1000s ago.
 			rsp.Header.Set("Last-Modified", now.Add(-1000*time.Second).UTC().Format(http.TimeFormat))
 			return rsp, nil
-		}
+		})
 		proxyMiss(f, ctx1)
 
 		// Entry must be stored with heuristic TTL ~= 100s.
@@ -1485,12 +1415,12 @@ func TestCacheFilter_HeuristicFreshness_ExplicitMaxAge_NoHeuristic(t *testing.T)
 
 	now := time.Now()
 	ctx1 := newCtx("GET", url, "")
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		// max-age=300 present: heuristic must NOT apply.
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"explicit"}`, "max-age=300")
 		rsp.Header.Set("Last-Modified", now.Add(-1000*time.Second).UTC().Format(http.TimeFormat))
 		return rsp, nil
-	}
+	})
 	proxyMiss(f, ctx1)
 
 	key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
@@ -1511,17 +1441,17 @@ func TestCacheFilter_HeuristicFreshness_NoLastModified_NotCached(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/heuristic-nolm"
 
 	ctx1 := newCtx("GET", url, "")
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		// No CC, no Expires, no Last-Modified → must not be cached.
 		return upstreamResponse(http.StatusOK, `{"data":"nolm"}`), nil
-	}
+	})
 	f.Request(ctx1)
 
 	// Reset fetch to error stub: entry must not be in storage (heuristic returned 0
 	// for no-Last-Modified response), so ctx2 goes to coalesce which will fail.
-	f.fetch = func(*http.Request) (*http.Response, error) {
+	stubBackend(f, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("no fetch stub: expected cache miss, not upstream call")
-	}
+	})
 
 	key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
 	entry, err := f.storage.Get(ctx1.FRequest.Context(), key)
@@ -1541,12 +1471,12 @@ func TestCacheFilter_HeuristicFreshness_Capped(t *testing.T) {
 
 		now := time.Now()
 		ctx1 := newCtx("GET", url, "")
-		f.fetch = func(r *http.Request) (*http.Response, error) {
+		stubBackend(f, func(r *http.Request) (*http.Response, error) {
 			rsp := upstreamResponse(http.StatusOK, `{"data":"cap"}`)
 			// Last-Modified = 10h ago → heuristic = 0.1 * 36000s = 3600s.
 			rsp.Header.Set("Last-Modified", now.Add(-10*time.Hour).UTC().Format(http.TimeFormat))
 			return rsp, nil
-		}
+		})
 		proxyMiss(f, ctx1)
 
 		key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
@@ -1590,13 +1520,13 @@ func TestCacheFilter_HEAD_ColdMiss_DoesNotStoreEmptyBody(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 	url := newLocalBackend(t) + "/spaces/abc/entries/head-cold-miss"
 
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		if r.Method == http.MethodHead {
 			rsp.Body = http.NoBody
 		}
 		return rsp, nil
-	}
+	})
 
 	// HEAD arrives cold (no prior GET): the body-less response must not be stored.
 	headCtx := newCtx("HEAD", url, "")
@@ -1629,12 +1559,12 @@ func TestCacheFilter_NonCacheableMethod_BypassesCache(t *testing.T) {
 			f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 			url := newLocalBackend(t) + "/spaces/abc/entries/method-" + method
 
-			f.fetch = func(r *http.Request) (*http.Response, error) {
+			stubBackend(f, func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet {
 					t.Errorf("cache must not fetch %s requests", r.Method)
 				}
 				return upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300"), nil
-			}
+			})
 
 			// Cold: the request must pass through to the backend untouched and
 			// its response must not be stored under the GET key.
@@ -1700,11 +1630,11 @@ func TestCacheFilter_Expires_InvalidDate_TreatedAsExpired(t *testing.T) {
 	// stale, preserved for conditional revalidation).
 	// Use the Response() path (not coalesce) to store the TTL=0 entry;
 	// coalesce only stores entries with NoCache==true or TTL>0.
-	// f.fetch returns an error so coalesce resolves immediately without serving,
+	// the stub returns an error so coalesce resolves immediately without serving,
 	// leaving ctx unserved so Response() can run and store the entry.
 	// RFC mode required: force mode ignores Expires and always uses operator TTL.
 	f := newTestFilterRFC(t, 5*time.Minute, 10*time.Second, time.Second)
-	// f.fetch is already set to the error stub by newTestFilter; coalesce resolves
+	// the stub is already set to the error stub by newTestFilter; coalesce resolves
 	// with an error, leaving ctx unserved so Response() will run.
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/invalid-expires", "")
 	f.Request(ctx) // sets state-bag key; coalesce resolves (error), ctx not served
@@ -1729,7 +1659,7 @@ func TestCacheFilter_HopByHop_NotStored(t *testing.T) {
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("Connection", "Keep-Alive")
 	rsp.Header.Set("Keep-Alive", "timeout=5")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/path", "")
 	proxyMiss(f, ctx)
@@ -1752,71 +1682,10 @@ func TestCacheFilter_HopByHop_NotStored(t *testing.T) {
 	}
 }
 
-func TestCacheFilter_Revalidate200_HopByHop_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/path200"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterWithCleanup(t, 5*time.Minute, 10*time.Second, 10*time.Minute)
-		defer cleanup()
-		// 1. First request populates cache
-		rsp1 := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-		rsp1.Header.Set("ETag", `"v1"`)
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp1, nil }
-		ctx1 := newCtx(http.MethodGet, url, "")
-		proxyMiss(f, ctx1)
-
-		// 2. Sleep past TTL to make entry stale (within SWR window)
-		time.Sleep(6 * time.Minute)
-
-		// 3. Set fetch stub to return a 200 with hop-by-hop headers
-		rsp200 := &http.Response{
-			Request:    &http.Request{}, // a backend response carries its request
-			StatusCode: http.StatusOK,
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader("newbody")),
-		}
-		rsp200.Header.Set("Cache-Control", "max-age=300")
-		rsp200.Header.Set("Connection", "Keep-Alive")
-		rsp200.Header.Set("Keep-Alive", "timeout=5")
-		f.fetch = func(_ *http.Request) (*http.Response, error) {
-			return rsp200, nil
-		}
-
-		// 4. Second request: served stale + background revalidation fired
-		ctx2 := newCtx(http.MethodGet, url, "")
-		proxyMiss(f, ctx2)
-
-		synctest.Wait() // wait for background revalidation goroutine
-
-		// 5. Read stored entry and assert hop-by-hop headers are absent
-		key := ctx1.StateBag()[stateBagKey].(string)
-		entry, err := f.storage.Get(context.Background(), key)
-		if err != nil || entry == nil {
-			t.Fatal("expected entry after 200 revalidation")
-		}
-		if entry.Header.Get("Connection") != "" {
-			t.Errorf("Connection should not be stored after 200 revalidation, got %q", entry.Header.Get("Connection"))
-		}
-		if entry.Header.Get("Keep-Alive") != "" {
-			t.Errorf("Keep-Alive should not be stored after 200 revalidation, got %q", entry.Header.Get("Keep-Alive"))
-		}
-		// Positive assertion: non-hop-by-hop header must still be present.
-		if entry.Header.Get("Cache-Control") == "" {
-			t.Errorf("Cache-Control should be present in stored entry after 200 revalidation")
-		}
-		// Body and status must be correct.
-		if entry.StatusCode != http.StatusOK {
-			t.Errorf("expected StatusCode 200, got %d", entry.StatusCode)
-		}
-		if string(entry.Payload) != "newbody" {
-			t.Errorf("expected payload %q, got %q", "newbody", string(entry.Payload))
-		}
-	})
-}
-
 func TestCacheFilter_CacheControl_PassedThrough(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, 10*time.Second, time.Second)
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300, must-revalidate")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/path", "")
 	proxyMiss(f, ctx)
@@ -1838,11 +1707,11 @@ func TestCacheFilter_Expires_IgnoredWhenMaxAgePresent(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, 10*time.Second, time.Second)
 	url := newLocalBackend(t) + "/expires-ignored"
 
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
 		rsp.Header.Set("Expires", "Mon, 01 Jan 2024 00:00:00 GMT") // past date: must be ignored
 		return rsp, nil
-	}
+	})
 
 	// First request: cold miss → coalesce → fetch → store (max-age wins over Expires).
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -1875,7 +1744,7 @@ func TestCacheFilter_Expires_NonGMT_TreatedAsInvalid(t *testing.T) {
 	// revalidation), mirroring the behaviour of TestCacheFilter_Expires_InvalidDate_TreatedAsExpired.
 	// RFC mode required: force mode ignores Expires and always uses operator TTL.
 	f := newTestFilterRFC(t, 5*time.Minute, 10*time.Second, time.Second)
-	// f.fetch is already set to the error stub by newTestFilter; coalesce resolves
+	// the stub is already set to the error stub by newTestFilter; coalesce resolves
 	// with an error, leaving ctx unserved so Response() will run.
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/nonGMT-expires", "")
 	f.Request(ctx) // sets state-bag key; coalesce resolves (error), ctx not served
@@ -1906,7 +1775,7 @@ func TestCacheFilter_AgeHeader_NonGMT_Date_Ignored(t *testing.T) {
 
 		rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 		rsp.Header.Set("Date", "Monday, 01-Jan-24 12:00:00 EST")
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+		stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 		ctx1 := newCtx(http.MethodGet, url, "")
 		proxyMiss(f, ctx1)
@@ -1936,7 +1805,7 @@ func TestCacheFilter_AgeHeader_InvalidAge_Ignored(t *testing.T) {
 
 		rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 		rsp.Header.Set("Age", "bogus")
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+		stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 		ctx1 := newCtx(http.MethodGet, url, "")
 		proxyMiss(f, ctx1)
@@ -1969,7 +1838,7 @@ func TestCacheFilter_AgeHeader_Zero_IsValid(t *testing.T) {
 
 		rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 		rsp.Header.Set("Age", "0")
-		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+		stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 		ctx1 := newCtx(http.MethodGet, url, "")
 		proxyMiss(f, ctx1)
@@ -1997,7 +1866,7 @@ func TestCacheFilter_ConditionalRequest_IfNoneMatch_304(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, time.Second, time.Second)
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("ETag", `"v1"`)
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := newLocalBackend(t) + "/cond-inm"
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -2022,7 +1891,7 @@ func TestCacheFilter_ConditionalRequest_IfNoneMatch_Wildcard_304(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, time.Second, time.Second)
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("ETag", `"abc"`)
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := newLocalBackend(t) + "/cond-inm-wildcard"
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -2043,7 +1912,7 @@ func TestCacheFilter_ConditionalRequest_IfModifiedSince_304(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, time.Second, time.Second)
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := newLocalBackend(t) + "/cond-ims"
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -2064,7 +1933,7 @@ func TestCacheFilter_ConditionalRequest_IfModifiedSince_200(t *testing.T) {
 	f := newTestFilter(t, 5*time.Minute, time.Second, time.Second)
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := newLocalBackend(t) + "/cond-ims-200"
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -2089,7 +1958,7 @@ func TestCacheFilter_ConditionalRequest_INM_Precedence_Over_IMS(t *testing.T) {
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("ETag", `"v1"`)
 	rsp.Header.Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := newLocalBackend(t) + "/cond-precedence"
 	ctx1 := newCtx(http.MethodGet, url, "")
@@ -2211,7 +2080,7 @@ func TestCacheFilter_StaleIfError_Expired_NotServed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// ttl=1ms, errorTTL=10s, swrWindow=1ms, staleIfError=100ms
 		// Sleep 200ms — past TTL + staleIfError window. Entry too old for stale-if-error.
-		// Uses f.fetch returning 503 via the proxy fall-through (the same path as the positive stale-if-error case)
+		// Uses the stub returning 503 via the proxy fall-through (the same path as the positive stale-if-error case)
 		// to confirm the 503 is passed through when the stale-if-error window has already elapsed.
 		f := newTestFilter(t, time.Millisecond, 10*time.Second, time.Millisecond, 100*time.Millisecond)
 
@@ -2223,14 +2092,14 @@ func TestCacheFilter_StaleIfError_Expired_NotServed(t *testing.T) {
 		// Advance past TTL (1ms) + staleIfError (100ms) = well beyond 200ms.
 		time.Sleep(200 * time.Millisecond)
 
-		f.fetch = func(*http.Request) (*http.Response, error) {
+		stubBackend(f, func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				Request:    &http.Request{}, // a backend response carries its request
 				StatusCode: http.StatusServiceUnavailable,
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader("")),
 			}, nil
-		}
+		})
 		ctx2 := newCtx(http.MethodGet, url, "")
 		proxyMiss(f, ctx2)
 
@@ -2409,7 +2278,7 @@ func TestCacheFilter_SMaxAge_CapsRouteTTL(t *testing.T) {
 }
 
 func TestCacheFilter_CreateFilter_RFCArgParsing(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: ":9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 
 	cases := []struct {
@@ -2463,16 +2332,16 @@ func TestCacheFilter_CreateFilter_RFCArgParsing(t *testing.T) {
 func TestCacheFilter_PureRFCMode_ZeroArgs_UsesUpstreamMaxAge(t *testing.T) {
 	// cache() with no args: pure RFC mode, upstream max-age is fully authoritative,
 	// no operator ceiling. TTL should equal upstream max-age exactly.
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: ":9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	f, err := spec.CreateFilter([]any{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	cf := f.(*cacheFilter)
-	cf.fetch = func(*http.Request) (*http.Response, error) {
+	stubBackend(cf, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("no fetch stub")
-	}
+	})
 
 	url := newLocalBackend(t) + "/pure-rfc"
 	ctx := newCtx(http.MethodGet, url, "")
@@ -2494,11 +2363,11 @@ func TestCacheFilter_PureRFCMode_ZeroArgs_UsesUpstreamMaxAge(t *testing.T) {
 func TestCacheFilter_LRUBytesGaugeUpdatesWithoutEviction(t *testing.T) {
 	// The filter and its goroutines must be created inside the synctest bubble
 	// so the ticker in lruBytesScraper is subject to synthetic time control.
-	// f.fetch is replaced before any network I/O so the transport goroutine
+	// the stub is replaced before any network I/O so the transport goroutine
 	// being inside the bubble is safe (it never actually dials out).
 	url := newLocalBackend(t) + "/lru-bytes-scrape"
 	synctest.Test(t, func(t *testing.T) {
-		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 		defer spec.(*cacheSpec).Close()
 		f, err := spec.CreateFilter([]any{"5m", "15s"})
 		if err != nil {
@@ -2513,9 +2382,9 @@ func TestCacheFilter_LRUBytesGaugeUpdatesWithoutEviction(t *testing.T) {
 		spec.(*cacheSpec).metrics = mockMetrics
 		cf.metrics = mockMetrics
 
-		cf.fetch = func(_ *http.Request) (*http.Response, error) {
+		stubBackend(cf, func(_ *http.Request) (*http.Response, error) {
 			return upstreamResponseCC(http.StatusOK, `{"data":"hello"}`, "max-age=300"), nil
-		}
+		})
 
 		var initialBytes float64
 		mockMetrics.WithGauges(func(g map[string]float64) {
@@ -2542,16 +2411,16 @@ func TestCacheFilter_LRUBytesGaugeUpdatesWithoutEviction(t *testing.T) {
 func TestCacheFilter_PureRFCMode_ZeroArgs_NoUpstreamDirective_NotCached(t *testing.T) {
 	// cache() with no args: when upstream sends no Cache-Control, no Expires,
 	// and no Last-Modified, nothing should be cached (no heuristic without Last-Modified).
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: ":9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	f, err := spec.CreateFilter([]any{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	cf := f.(*cacheFilter)
-	cf.fetch = func(*http.Request) (*http.Response, error) {
+	stubBackend(cf, func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("no fetch stub")
-	}
+	})
 
 	url := newLocalBackend(t) + "/pure-rfc-nocache"
 	ctx := newCtx(http.MethodGet, url, "")
@@ -2569,7 +2438,7 @@ func TestCacheFilter_PureRFCMode_ZeroArgs_NoUpstreamDirective_NotCached(t *testi
 }
 
 func TestCacheSpec_FilterRegistry(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, L1TTL: 60 * time.Second})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 
 	// Same args — should return same *cacheFilter pointer (registry hit)
@@ -2623,7 +2492,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit2xx(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/test", "", "route1")
 	proxyMiss(f, ctx1)
@@ -2646,7 +2515,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit4xx(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusNotFound, "not found", "max-age=60")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/notfound", "", "route1")
 	proxyMiss(f, ctx1)
@@ -2669,7 +2538,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit5xx(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusServiceUnavailable, "unavailable", "max-age=30")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/unavail", "", "route1")
 	proxyMiss(f, ctx1)
@@ -2692,7 +2561,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultMiss(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx := newCtxWithRoute(http.MethodGet, "http://example.com/miss", "", "route1")
 	proxyMiss(f, ctx)
@@ -2719,7 +2588,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultStale(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusOK, "body", "")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
 	proxyMiss(f, ctx1)
@@ -2749,7 +2618,7 @@ func TestCacheFilter_LabeledMetrics_RouteLabeledLRUBytes(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusOK, "body content", "max-age=300")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/lru1", "", "route1")
 	proxyMiss(f, ctx1)
@@ -2782,7 +2651,7 @@ func TestCacheFilter_LabeledMetrics_StorageError(t *testing.T) {
 	f.metrics = mockMetrics
 	f.storage = &failingSetStorage{f.storage}
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	ctx := newCtxWithRoute(http.MethodGet, "http://example.com/storage-error", "", "route1")
 	f.Request(ctx) // must not panic despite the injected Set failure
@@ -2801,11 +2670,10 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 	stub := newStubValkeyClient()
 	mockMetrics := &metricstest.MockMetrics{}
 	spec := NewCacheFilter(Options{
-		MaxBytes:   1 << 20,
-		ListenAddr: "localhost:9090",
-		L2Client:   stub,
-		IsNoL2Err:  valkey.IsValkeyNil,
-		Metrics:    mockMetrics,
+		MaxBytes:  1 << 20,
+		L2Client:  stub,
+		IsNoL2Err: valkey.IsValkeyNil,
+		Metrics:   mockMetrics,
 	})
 	defer spec.(*cacheSpec).Close()
 	created, err := spec.CreateFilter([]any{"5m", "10s"})
@@ -2816,7 +2684,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 
 	rsp := upstreamResponseCC(http.StatusOK, "body", "max-age=300")
 	rsp.Header.Set("Vary", "Accept-Language")
-	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
+	stubBackend(f, func(_ *http.Request) (*http.Response, error) { return rsp, nil })
 
 	url := "http://example.com/vary-sentinel-test"
 	const repeats = 3
@@ -2871,7 +2739,7 @@ func (s *failingDeleteStorage) Delete(_ context.Context, _ string) error {
 // ── Part 1: unit tests for uncovered branches ─────────────────────────────────
 
 func TestCreateFilter_InvalidArgs_ErrorTTL(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	cases := []struct {
 		name string
@@ -2891,7 +2759,7 @@ func TestCreateFilter_InvalidArgs_ErrorTTL(t *testing.T) {
 }
 
 func TestCreateFilter_InvalidArgs_StaleIfError(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	cases := []struct {
 		name string
@@ -2911,7 +2779,7 @@ func TestCreateFilter_InvalidArgs_StaleIfError(t *testing.T) {
 }
 
 func TestCreateFilter_InvalidArgs_KeyHeaders(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	// arg 4 (keyHeaders) must be a string
 	if _, err := spec.CreateFilter([]any{"5m", "15s", "60s", 42}); err == nil {
@@ -2920,31 +2788,13 @@ func TestCreateFilter_InvalidArgs_KeyHeaders(t *testing.T) {
 }
 
 func TestCacheSpec_Close_Idempotent(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
 	cs := spec.(*cacheSpec)
 	if err := cs.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
 	if err := cs.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
-	}
-}
-
-func TestCacheFilter_RevalidateHeader_Stripped(t *testing.T) {
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-	url := newLocalBackend(t) + "/revalidate-bypass"
-
-	ctx := newCtx("GET", url, "")
-	ctx.FRequest.Header.Set(revalidateHeader, "1")
-	f.Request(ctx)
-
-	// Must not be served from cache (header stripped → cache bypassed for lookup)
-	if ctx.FServed {
-		t.Fatal("revalidate-header request must not be served from cache")
-	}
-	// Header must be stripped before reaching upstream
-	if ctx.FRequest.Header.Get(revalidateHeader) != "" {
-		t.Fatal("X-Cache-Revalidate header must be stripped by Request()")
 	}
 }
 
@@ -2979,14 +2829,14 @@ func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 	f := newTestFilterRFC(t, time.Minute, 15*time.Second, time.Minute)
 	url := newLocalBackend(t) + "/rfc-nostore-miss"
 
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"private"}`)),
 		}, nil
-	}
+	})
 
 	ctx1 := newCtx("GET", url, "")
 	proxyMiss(f, ctx1)
@@ -2996,7 +2846,7 @@ func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 
 	// Second request must NOT be served from cache (entry must not have been stored)
 	var fetchCount int64
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		atomic.AddInt64(&fetchCount, 1)
 		return &http.Response{
 			Request:    &http.Request{}, // a backend response carries its request
@@ -3004,7 +2854,7 @@ func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 			Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"private"}`)),
 		}, nil
-	}
+	})
 	ctx2 := newCtx("GET", url, "")
 	proxyMiss(f, ctx2)
 	if fetchCount == 0 {
@@ -3016,14 +2866,14 @@ func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 	f := newTestFilterRFC(t, time.Minute, 15*time.Second, time.Minute)
 	url := newLocalBackend(t) + "/rfc-private-miss"
 
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			Request:    &http.Request{}, // a backend response carries its request
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Cache-Control": {"private, max-age=300"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"user-specific"}`)),
 		}, nil
-	}
+	})
 
 	ctx1 := newCtx("GET", url, "")
 	proxyMiss(f, ctx1)
@@ -3032,7 +2882,7 @@ func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 	}
 
 	var fetchCount int64
-	f.fetch = func(req *http.Request) (*http.Response, error) {
+	stubBackend(f, func(req *http.Request) (*http.Response, error) {
 		atomic.AddInt64(&fetchCount, 1)
 		return &http.Response{
 			Request:    &http.Request{}, // a backend response carries its request
@@ -3040,7 +2890,7 @@ func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 			Header:     http.Header{"Cache-Control": {"private, max-age=300"}, "Content-Type": {"application/json"}},
 			Body:       io.NopCloser(strings.NewReader(`{"data":"user-specific"}`)),
 		}, nil
-	}
+	})
 	ctx2 := newCtx("GET", url, "")
 	proxyMiss(f, ctx2)
 	if fetchCount == 0 {
@@ -3053,10 +2903,10 @@ func TestCacheFilter_HEAD_Freshen_BodyHeaderSkipped(t *testing.T) {
 	url := newLocalBackend(t) + "/head-freshen-body-header"
 
 	// Populate via GET (proxy fall-through path)
-	f.fetch = func(r *http.Request) (*http.Response, error) {
+	stubBackend(f, func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		return rsp, nil
-	}
+	})
 	ctx1 := newCtx("GET", url, "")
 	proxyMiss(f, ctx1)
 
@@ -3092,7 +2942,7 @@ func TestCacheFilter_HEAD_Freshen_BodyHeaderSkipped(t *testing.T) {
 
 func TestCacheFilter_HEAD_Freshen_SetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, Metrics: mockMetrics})
 	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
@@ -3165,7 +3015,7 @@ func TestCacheFilter_Response_ServedFromCache_IsNoop(t *testing.T) {
 
 func TestCacheFilter_UnsafeMethod_DeleteError_ContinuesSilently(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, Metrics: mockMetrics})
 	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
@@ -3238,7 +3088,7 @@ func TestCacheFilter_Response_BodyReadError_NotCached(t *testing.T) {
 
 func TestCacheFilter_Response_VarySentinelSetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, Metrics: mockMetrics})
 	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
@@ -3272,7 +3122,7 @@ func TestCacheFilter_Response_VarySentinelSetError(t *testing.T) {
 // only the non-panicking behavior is asserted.
 func TestCacheFilter_Response_StorageSetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, Metrics: mockMetrics})
 	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
@@ -3291,105 +3141,6 @@ func TestCacheFilter_Response_StorageSetError(t *testing.T) {
 		if counters["cache.storage_error"] != 0 {
 			t.Errorf("expected no cache.storage_error (backend unattributable here), got %d", counters["cache.storage_error"])
 		}
-	})
-}
-
-func TestCacheFilter_Revalidate_RFC_NoStore_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-rfc-nostore"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterRFCWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
-
-		// Seed a cacheable entry first
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				Request:    &http.Request{}, // a backend response carries its request
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-			}, nil
-		}
-		ctx1 := newCtx("GET", url, "")
-		proxyMiss(f, ctx1)
-		synctest.Wait()
-
-		key := ctx1.StateBag()[stateBagKey].(string)
-		if _, err := f.storage.Get(ctx1.FRequest.Context(), key); err != nil {
-			t.Fatalf("storage.Get: %v", err)
-		}
-
-		// Background revalidation returns no-store
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				Request:    &http.Request{}, // a backend response carries its request
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"no-store"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "")
-		proxyMiss(f, ctx2)
-		synctest.Wait()
-
-		// Must not panic; doRevalidate simply returns without storing
-		if !ctx2.FServed {
-			t.Fatal("expected stale to be served even if revalidation returns no-store")
-		}
-	})
-}
-
-func TestCacheFilter_Revalidate_SetError_HandledGracefully(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-set-err"
-	synctest.Test(t, func(t *testing.T) {
-		mockMetrics := &metricstest.MockMetrics{}
-		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-		fi, err := spec.CreateFilter([]any{time.Millisecond.String(), "15s", time.Hour.String()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f := fi.(*cacheFilter)
-		defer spec.(*cacheSpec).Close()
-		// Stub before the first Request: newLocalBackend is a real, reachable
-		// server, so an un-stubbed fetch here would succeed and leave its
-		// connection goroutines trapped inside the synctest bubble.
-		f.fetch = func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("no fetch stub set")
-		}
-
-		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "max-age=300")
-		f.Response(ctx1)
-
-		// Now wrap storage so Set fails
-		f.storage = &failingSetStorage{f.storage}
-		f.lruStorage = NewLRUStorage(1<<20, nil, mockMetrics) // won't be hit, but keep it valid
-
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				Request:    &http.Request{}, // a backend response carries its request
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=300"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2"}`)),
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond)
-
-		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
-		synctest.Wait()
-
-		// failingSetStorage's failure isn't attributable to a backend, so it
-		// records no metric - see TestCacheFilter_LabeledMetrics_StorageError.
-		mockMetrics.WithCounters(func(counters map[string]int64) {
-			if counters["cache.storage_error"] != 0 {
-				t.Errorf("expected no cache.storage_error (backend unattributable here), got %d", counters["cache.storage_error"])
-			}
-		})
 	})
 }
 
@@ -3599,7 +3350,7 @@ func TestProxy_L1Cache_MissAndHit(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "127.0.0.1:0"})
+	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 
 	fr := make(filters.Registry)
@@ -3607,12 +3358,6 @@ func TestProxy_L1Cache_MissAndHit(t *testing.T) {
 
 	proxy := proxytest.New(fr, newProxyCacheRoute(t, backend.URL, spec, "5m", "15s", "30s"))
 	defer proxy.Close()
-
-	// Spec must know the proxy's listen addr for revalidation loop-back
-	spec.(*cacheSpec).listenAddr = strings.TrimPrefix(proxy.URL, "http://")
-	for _, f := range spec.(*cacheSpec).filters {
-		f.listenAddr = spec.(*cacheSpec).listenAddr
-	}
 
 	client := proxy.Client()
 
@@ -4080,73 +3825,27 @@ func TestCacheFilter_StoreDecision(t *testing.T) {
 // counterpart to TestCacheFilter_ForceMode_CachesWhenUpstreamSaysPrivate: force
 // mode's operator-trust override applies to sharing too, not just storage.
 
-// TestCacheFilter_Revalidate_Authorization_NotStored verifies that a background
-// revalidation carrying the original Authorization header does not overwrite
-// the entry when the response isn't public/must-revalidate.
-func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
-	url := newLocalBackend(t) + "/reval-auth-not-public"
-	synctest.Test(t, func(t *testing.T) {
-		f, cleanup := newTestFilterRFCWithCleanup(t, time.Millisecond, 15*time.Second, time.Hour)
-		defer cleanup()
+// stubBackends are the backends of the unit tests that drive Request() and
+// Response() directly, per filter: the cache sends no requests of its own.
+var stubBackends sync.Map // *cacheFilter -> func(*http.Request) (*http.Response, error)
 
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				Request:    &http.Request{}, // a backend response carries its request
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-			}, nil
-		}
-		ctx1 := newCtx("GET", url, "")
-		proxyMiss(f, ctx1)
-		synctest.Wait()
-
-		key := ctx1.StateBag()[stateBagKey].(string)
-		before, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || before == nil {
-			t.Fatalf("expected seeded entry, got err=%v entry=%v", err, before)
-		}
-
-		// Background revalidation, triggered by a request carrying Authorization,
-		// returns a response that is not public/must-revalidate.
-		f.fetch = func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				Request:    &http.Request{}, // a backend response carries its request
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Cache-Control": {"max-age=10"}, "Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":"v2-must-not-be-stored"}`)),
-			}, nil
-		}
-
-		time.Sleep(2 * time.Millisecond) // entry is now stale
-
-		ctx2 := newCtx("GET", url, "Bearer secret")
-		proxyMiss(f, ctx2)
-		synctest.Wait()
-
-		if !ctx2.FServed {
-			t.Fatal("expected stale entry to be served while revalidation runs")
-		}
-
-		after, err := f.storage.Get(ctx1.FRequest.Context(), key)
-		if err != nil || after == nil {
-			t.Fatalf("entry should still exist: err=%v entry=%v", err, after)
-		}
-		if string(after.Payload) != string(before.Payload) {
-			t.Fatalf("RFC 9111 §3.5: Authorization-bearing, non-public revalidation must not overwrite the entry; got %q", after.Payload)
-		}
-	})
+func stubBackend(f *cacheFilter, fn func(*http.Request) (*http.Response, error)) {
+	stubBackends.Store(f, fn)
 }
 
 // proxyMiss does what the proxy does for a request that Request() does not
-// serve: it forwards it to the backend, here the f.fetch stub, and passes the
+// serve: it forwards it to the backend, here the stubBackend, and passes the
 // backend response through Response().
 func proxyMiss(f *cacheFilter, ctx *filtertest.Context) {
 	f.Request(ctx)
 	if ctx.FServed {
 		return
 	}
-	rsp, err := f.fetch(ctx.FRequest)
+	fn, ok := stubBackends.Load(f)
+	if !ok {
+		return // no backend stub: the request fails before there is a response
+	}
+	rsp, err := fn.(func(*http.Request) (*http.Response, error))(ctx.FRequest)
 	if err != nil {
 		return
 	}

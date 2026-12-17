@@ -15,25 +15,16 @@ import (
 // A cold miss must fall through to the proxy: dispatching a request from inside
 // Request() would skip every filter written after cache() and the proxy's own
 // backend handling.
-func TestColdMiss_FallsThroughWithoutFetching(t *testing.T) {
+func TestColdMiss_FallsThroughToProxy(t *testing.T) {
 	for name, mk := range map[string]func(*testing.T, time.Duration, time.Duration, time.Duration, ...time.Duration) *cacheFilter{
 		"force mode": newTestFilter,
 		"rfc mode":   newTestFilterRFC,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := mk(t, time.Minute, 15*time.Second, time.Minute)
-			fetched := false
-			f.fetch = func(*http.Request) (*http.Response, error) {
-				fetched = true
-				return upstreamResponseCC(http.StatusOK, "ok", "public, max-age=60"), nil
-			}
-
 			ctx := newCtx("GET", newLocalBackend(t)+"/spaces/abc/entries/cold", "")
 			f.Request(ctx)
 
-			if fetched {
-				t.Error("Request() fetched the origin on a cold miss, want fall through to the proxy")
-			}
 			if ctx.FServed {
 				t.Error("Request() served a cold miss, want fall through to the proxy")
 			}
