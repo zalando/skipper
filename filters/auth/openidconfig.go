@@ -12,7 +12,7 @@ import (
 
 // defaultOpenIDConfigErrorTTL bounds how long a failed discovery is remembered,
 // such that many routes using the same failing issuer do not each wait for the
-// discovery timeout.
+// discovery timeout. Skipper itself uses the dataclient poll interval instead.
 const defaultOpenIDConfigErrorTTL = 30 * time.Second
 
 type openIDConfigError struct {
@@ -37,10 +37,17 @@ type OpenIDConfigCache struct {
 // NewOpenIDConfigCache creates an isolated discovery cache and starts its hourly
 // whole-map cleaner. The owner must Close it after its users and routes tear down.
 func NewOpenIDConfigCache() *OpenIDConfigCache {
+	return NewOpenIDConfigCacheWithErrorTTL(defaultOpenIDConfigErrorTTL)
+}
+
+// NewOpenIDConfigCacheWithErrorTTL is like NewOpenIDConfigCache but remembers
+// failed discoveries for errorTTL. A zero or negative errorTTL disables
+// caching of failures.
+func NewOpenIDConfigCacheWithErrorTTL(errorTTL time.Duration) *OpenIDConfigCache {
 	c := &OpenIDConfigCache{
 		configs:  make(map[string]*openIDConfig),
 		errors:   make(map[string]openIDConfigError),
-		errorTTL: defaultOpenIDConfigErrorTTL,
+		errorTTL: errorTTL,
 		quit:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}

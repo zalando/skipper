@@ -1130,6 +1130,12 @@ type Options struct {
 	// the callback request hostname to obtain token cookie domain.
 	OIDCCookieRemoveSubdomains int
 
+	// OIDCDiscoveryAttempts sets the number of OIDC discovery attempts (default 3).
+	OIDCDiscoveryAttempts int
+
+	// OIDCDiscoveryRetryBackoff sets the base wait between OIDC discovery attempts (default 500ms).
+	OIDCDiscoveryRetryBackoff time.Duration
+
 	// SecretsRegistry to store and load secretsencrypt
 	SecretsRegistry *secrets.Registry
 
@@ -2233,7 +2239,15 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		)
 	}
 
-	openIDConfigCache := auth.NewOpenIDConfigCache()
+	// ensure a non-zero poll timeout
+	if o.SourcePollTimeout <= 0 {
+		o.SourcePollTimeout = defaultSourcePollTimeout
+	}
+
+	// Cache failed OIDC discovery for half the poll interval. A full interval
+	// would race the next poll (the error is recorded some time into a load),
+	// so half makes sure the next poll finds the entry expired and retries.
+	openIDConfigCache := auth.NewOpenIDConfigCacheWithErrorTTL(o.SourcePollTimeout / 2)
 	defer openIDConfigCache.Close()
 
 	tio := auth.TokenintrospectionOptions{
@@ -2299,6 +2313,8 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 			CookieValidity:              o.OIDCCookieValidity,
 			Timeout:                     o.OIDCDistributedClaimsTimeout,
 			DiscoveryTimeout:            o.OIDCDiscoveryTimeout,
+			DiscoveryAttempts:           o.OIDCDiscoveryAttempts,
+			DiscoveryRetryBackoff:       o.OIDCDiscoveryRetryBackoff,
 			MaxIdleConns:                o.IdleConnectionsPerHost,
 			Tracer:                      tracer,
 			OpenTracingClientTraceByTag: o.OpenTracingClientTraceByTag,
@@ -2617,11 +2633,6 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	var mo routing.MatchingOptions
 	if o.IgnoreTrailingSlash {
 		mo = routing.IgnoreTrailingSlash
-	}
-
-	// ensure a non-zero poll timeout
-	if o.SourcePollTimeout <= 0 {
-		o.SourcePollTimeout = defaultSourcePollTimeout
 	}
 
 	// check for dev mode, and set update buffer of the routes

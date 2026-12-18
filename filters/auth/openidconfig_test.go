@@ -532,3 +532,36 @@ func TestOpenIDConfigCacheClearDropsErrors(t *testing.T) {
 		t.Fatalf("expected a new request after clear, got %d", got)
 	}
 }
+
+func TestOpenIDConfigCacheErrorTTL(t *testing.T) {
+	const ttl = 200 * time.Millisecond
+	c := NewOpenIDConfigCacheWithErrorTTL(ttl)
+	t.Cleanup(c.Close)
+
+	var requests atomic.Int32
+	var recovered atomic.Bool
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if recovered.Load() {
+			fmt.Fprint(w, `{"issuer":"recovered"}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer issuer.Close()
+
+	if _, err := c.get(issuer.URL, TokenintrospectionOptions{}); err == nil {
+		t.Fatal("expected discovery error")
+	}
+	recovered.Store(true)
+	// within the TTL the failure is served from the cache
+	if _, err := c.get(issuer.URL, TokenintrospectionOptions{}); err == nil || requests.Load() != 1 {
+		t.Fatalf("failure not cached: err=%v, requests=%d", err, requests.Load())
+	}
+	// after the TTL discovery is attempted again
+	time.Sleep(2 * ttl)
+	cfg, err := c.get(issuer.URL, TokenintrospectionOptions{})
+	if err != nil || cfg.Issuer != "recovered" || requests.Load() != 2 {
+		t.Fatalf("no retry after TTL: %v, %v, requests=%d", cfg, err, requests.Load())
+	}
+}

@@ -1720,8 +1720,9 @@ OpenID discovery caching is **enabled by default in Skipper**. The
 discovery documents. The cache is cleared once an hour. Cached documents can
 allow route updates during an issuer outage; after a clear, discovery must
 succeed again.
-Failed discoveries are remembered for 30 seconds, such that many routes using
-the same unavailable issuer do not each wait for the discovery timeout.
+Failed discoveries are remembered for half the dataclient poll interval
+(-source-poll-timeout), such that many routes using the same unavailable issuer
+do not each wait for the discovery timeout, so the next poll tries again.
 
 The discovery request timeout is controlled by `-oauth2-tokenintrospect-timeout`
 (default: 2 seconds).
@@ -2323,6 +2324,8 @@ Skipper arguments:
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
 | `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-attempts` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-attempts=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oauthOidcAnyClaims
 
@@ -2354,6 +2357,8 @@ Skipper arguments:
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
 | `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-attempts` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-attempts=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oauthOidcAnyClaimsDropRegexp
 
@@ -2430,6 +2435,8 @@ Skipper arguments:
 | -------- | --------- | ----------- |
 | `-oidc-cookie-remove-subdomains` | no | Default number of subdomains to remove from the request hostname to derive OIDC cookie domain. The filter parameter overwrites the default when provided. Default: `1`. Example: `-oidc-cookie-remove-subdomains="0"` |
 | `-oidc-discovery-timeout` | no | Timeout for fetching the OpenID discovery document of the provider. Default: `3s`. Example: `-oidc-discovery-timeout=5s` |
+| `-oidc-discovery-attempts` | no | Number of OIDC discovery attempts before the filter creation fails. Default: `3`. Example: `-oidc-discovery-attempts=5` |
+| `-oidc-discovery-retry-backoff` | no | Base wait between discovery attempts, multiplied by the attempt number. Default: `500ms`. Example: `-oidc-discovery-retry-backoff=1s` |
 
 #### oidcClaimsQuery
 
