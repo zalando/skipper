@@ -235,6 +235,35 @@ size of the http header from your clients.
     -max-header-bytes int
         set MaxHeaderBytes for http server connections (default 1048576)
 
+#### TLS and SNI
+
+Skipper terminates TLS on the incoming listener using `-tls-cert` and
+`-tls-key`. Because these certificates are loaded into Go's standard
+`http.Server`, Server Name Indication (SNI) is supported out of the box when
+serving multiple domains from a single Skipper instance.
+
+Pass multiple certificate files (including any intermediate certificates) and
+private key files as comma-separated lists in matching order:
+
+    -tls-cert string
+        the path on the local filesystem to the certificate file(s) (including any intermediates), multiple may be given comma separated
+    -tls-key string
+        the path on the local filesystem to the certificate's private key file(s), multiple keys may be given comma separated - the order must match the certs
+
+For example:
+
+```sh
+skipper \
+    -tls-cert=/etc/certs/site1.crt,/etc/certs/site2.crt \
+    -tls-key=/etc/certs/site1.key,/etc/certs/site2.key
+```
+
+Additional server TLS options:
+
+- `-tls-min-version string`: minimum TLS version (`1.0`, `1.1`, `1.2`, or `1.3`; default `1.2`)
+- `-kubernetes-enable-tls`: enables selecting TLS certificates configured on Kubernetes resources via SNI
+- `-enable-letsencrypt`: automates certificate issuance and SNI lookup via Let's Encrypt; see [Letsencrypt - autocert](#letsencrypt-autocert)
+
 ### TCP LIFO
 
 Skipper implements now controlling the maximum incoming TCP client

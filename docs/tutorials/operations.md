@@ -245,7 +245,7 @@ repository](https://github.com/zalando-incubator/kubernetes-on-aws/tree/beta/clu
 
 We recommend to run a loadbalancer in front of Skipper to terminate
 TLS, such that cluster users cannot access your keys and
-certificates. While skipper supports SNI, hardware and cloud
+certificates. While skipper supports [SNI](../operation/operation.md#tls-and-sni), hardware and cloud
 loadbalancers often have hardware support to terminate TLS. It's
 cheaper for you to offload TLS to these devices and trust your compute
 vendor.
