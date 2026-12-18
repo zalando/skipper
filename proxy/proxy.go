@@ -1596,10 +1596,7 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 		p.setCommonSpanInfo(ctx.Request().URL, ctx.Request(), loopSpan)
 		ctx.parentSpan = loopSpan
 
-		r := loopCTX.Request()
-		r = r.WithContext(trace.ContextWithSpan(r.Context(), loopSpan))
-		_ = loopCtx
-		loopCTX.request = r
+		loopCTX.request = loopCTX.Request().WithContext(loopCtx)
 
 		requestStopWatch.Stop()
 
@@ -1608,6 +1605,7 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 		loopSpan.End()
 		responseStopWatch.Start()
 
+		ctx.proxySpan = loopCTX.proxySpan
 		if err != nil {
 			// in case of error we have to copy the response in this recursion unwinding
 			ctx.response = loopCTX.response
@@ -1619,7 +1617,6 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 		responseElapsed += loopCTX.proxyResponseElapsed
 
 		ctx.setResponse(loopCTX.response, p.flags.PreserveOriginal())
-		ctx.proxySpan = loopCTX.proxySpan
 	} else if p.flags.Debug() {
 		requestStopWatch.Stop()
 		debugReq, _, err := p.mapRequest(ctx, ctx.request.Context())

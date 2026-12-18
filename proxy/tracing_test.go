@@ -1322,6 +1322,416 @@ fallback: * -> "%s";
 	assert.NotNil(t, span)
 }
 
+func extractHeaderSpanContext(h http.Header) oteltrace.SpanContext {
+	ctx := (propagation.TraceContext{}).Extract(stdcontext.Background(), propagation.HeaderCarrier(h))
+	return oteltrace.SpanContextFromContext(ctx)
+}
+
+func findSpanByNameAndRouteID(spans tracetest.SpanStubs, name, routeID string) (*tracetest.SpanStub, bool) {
+	for i := range spans {
+		if spans[i].Name != name {
+			continue
+		}
+		rid, ok := oteltest.Attribute(&spans[i], SkipperRouteIDTag)
+		if ok && rid.AsString() == routeID {
+			sCopy := spans[i]
+			return &sCopy, true
+		}
+	}
+	return nil, false
+}
+
+func findSpanByID(spans tracetest.SpanStubs, id oteltrace.SpanID) (*tracetest.SpanStub, bool) {
+	for i := range spans {
+		if spans[i].SpanContext.SpanID() == id {
+			sCopy := spans[i]
+			return &sCopy, true
+		}
+	}
+	return nil, false
+}
+
+func hasSpanEvent(span *tracetest.SpanStub, name string) bool {
+	for _, ev := range span.Events {
+		if ev.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTracingLoopbackToBackend(t *testing.T) {
+	backendSCCh := make(chan oteltrace.SpanContext, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backendSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("loopback backend body"))
+	}))
+	defer backend.Close()
+
+	doc := fmt.Sprintf(`
+route1: Path("/start") -> setPath("/backend") -> <loopback>;
+route2: Path("/backend") -> "%s";
+`, backend.URL)
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	tp, err := newTestProxyWithParams(doc, Params{
+		Tracing: &TracingParams{
+			Tracer:          tracer,
+			Propagator:      propagation.TraceContext{},
+			LogStreamEvents: true,
+		},
+	})
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	rsp, err := ps.Client().Get(ps.URL + "/start")
+	require.NoError(t, err)
+	body, err := io.ReadAll(rsp.Body)
+	require.NoError(t, err)
+	rsp.Body.Close()
+	assert.Equal(t, http.StatusOK, rsp.StatusCode)
+	assert.Equal(t, "loopback backend body", string(body))
+
+	backendSC := <-backendSCCh
+	require.True(t, backendSC.IsValid())
+
+	spans := tracer.FinishedSpans()
+	ingressSpan, ok := findSpanByNameAndRouteID(spans, "ingress", "route1")
+	require.True(t, ok, "ingress span for route1 not found")
+	loopSpan, ok := findSpanByNameAndRouteID(spans, "loopback", "route2")
+	require.True(t, ok, "loopback span for route2 not found")
+	proxySpan, ok := findSpanByNameAndRouteID(spans, "proxy", "route2")
+	require.True(t, ok, "proxy span for route2 not found")
+
+	traceID := ingressSpan.SpanContext.TraceID()
+	for i := range spans {
+		assert.Equal(t, traceID, spans[i].SpanContext.TraceID(), "span %q has different trace ID", spans[i].Name)
+	}
+
+	assert.Equal(t, oteltrace.SpanKindServer, ingressSpan.SpanKind)
+	assert.Equal(t, oteltrace.SpanKindServer, loopSpan.SpanKind)
+	assert.Equal(t, oteltrace.SpanKindClient, proxySpan.SpanKind)
+
+	assert.Equal(t, ingressSpan.SpanContext.SpanID(), loopSpan.Parent.SpanID())
+	assert.Equal(t, loopSpan.SpanContext.SpanID(), proxySpan.Parent.SpanID())
+
+	assert.Equal(t, traceID, backendSC.TraceID())
+	assert.Equal(t, proxySpan.SpanContext.SpanID(), backendSC.SpanID())
+
+	verifyTag(t, ingressSpan, HTTPStatusCodeTag, int64(200))
+	verifyTag(t, proxySpan, HTTPStatusCodeTag, int64(200))
+	assert.True(t, hasSpanEvent(proxySpan, StreamHeadersEvent))
+	assert.True(t, hasSpanEvent(proxySpan, StreamBodyEvent))
+}
+
+func TestTracingTeeLoopbackTwoBackends(t *testing.T) {
+	mainSCCh := make(chan oteltrace.SpanContext, 1)
+	mainBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mainSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("main backend body"))
+	}))
+	defer mainBackend.Close()
+
+	shadowSCCh := make(chan oteltrace.SpanContext, 1)
+	shadowBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		shadowSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("shadow backend body"))
+	}))
+	defer shadowBackend.Close()
+
+	doc := fmt.Sprintf(`
+main: Path("/main") -> teeLoopback("shadow-tag") -> "%s";
+shadow: Path("/main") && Tee("shadow-tag") -> "%s";
+`, mainBackend.URL, shadowBackend.URL)
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	tp, err := newTestProxyWithParams(doc, Params{
+		Tracing: &TracingParams{
+			Tracer:          tracer,
+			Propagator:      propagation.TraceContext{},
+			LogStreamEvents: true,
+		},
+	})
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	rsp, err := ps.Client().Get(ps.URL + "/main")
+	require.NoError(t, err)
+	body, err := io.ReadAll(rsp.Body)
+	require.NoError(t, err)
+	rsp.Body.Close()
+	assert.Equal(t, http.StatusOK, rsp.StatusCode)
+	assert.Equal(t, "main backend body", string(body))
+
+	mainSC := <-mainSCCh
+	shadowSC := <-shadowSCCh
+	require.True(t, mainSC.IsValid())
+	require.True(t, shadowSC.IsValid())
+
+	var spans tracetest.SpanStubs
+	require.Eventually(t, func() bool {
+		spans = tracer.FinishedSpans()
+		_, hasShadowIngress := findSpanByNameAndRouteID(spans, "ingress", "shadow")
+		_, hasShadowProxy := findSpanByNameAndRouteID(spans, "proxy", "shadow")
+		return hasShadowIngress && hasShadowProxy
+	}, 2*time.Second, 10*time.Millisecond)
+
+	mainIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "main")
+	require.True(t, ok)
+	mainProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "main")
+	require.True(t, ok)
+	shadowIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "shadow")
+	require.True(t, ok)
+	shadowProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "shadow")
+	require.True(t, ok)
+
+	proxyCount := 0
+	traceID := mainIngress.SpanContext.TraceID()
+	for i := range spans {
+		assert.Equal(t, traceID, spans[i].SpanContext.TraceID(), "span %q has different trace ID", spans[i].Name)
+		if spans[i].Name == "proxy" {
+			proxyCount++
+		}
+	}
+	assert.Equal(t, 2, proxyCount)
+
+	assert.Equal(t, oteltrace.SpanKindServer, mainIngress.SpanKind)
+	assert.Equal(t, oteltrace.SpanKindClient, mainProxy.SpanKind)
+	assert.Equal(t, oteltrace.SpanKindServer, shadowIngress.SpanKind)
+	assert.Equal(t, oteltrace.SpanKindClient, shadowProxy.SpanKind)
+
+	assert.Equal(t, mainIngress.SpanContext.SpanID(), mainProxy.Parent.SpanID())
+	assert.Equal(t, shadowIngress.SpanContext.SpanID(), shadowProxy.Parent.SpanID())
+
+	shadowParent, ok := findSpanByID(spans, shadowIngress.Parent.SpanID())
+	require.True(t, ok)
+	assert.Equal(t, "request_filters", shadowParent.Name)
+	assert.Equal(t, mainIngress.SpanContext.SpanID(), shadowParent.Parent.SpanID())
+
+	assert.Equal(t, traceID, mainSC.TraceID())
+	assert.Equal(t, mainProxy.SpanContext.SpanID(), mainSC.SpanID())
+	assert.Equal(t, traceID, shadowSC.TraceID())
+	assert.Equal(t, shadowProxy.SpanContext.SpanID(), shadowSC.SpanID())
+
+	verifyTag(t, mainProxy, HTTPStatusCodeTag, int64(200))
+	verifyNoTag(t, mainProxy, "shadow")
+	assert.True(t, hasSpanEvent(mainProxy, StreamHeadersEvent))
+	assert.True(t, hasSpanEvent(mainProxy, StreamBodyEvent))
+
+	verifyTag(t, shadowProxy, HTTPStatusCodeTag, int64(200))
+	verifyTag(t, shadowProxy, "shadow", "true")
+}
+
+func TestTracingLoopbackIfStatusSpanTree(t *testing.T) {
+	mainSCCh := make(chan oteltrace.SpanContext, 1)
+	mainBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mainSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("not found"))
+	}))
+	defer mainBackend.Close()
+
+	fallbackSCCh := make(chan oteltrace.SpanContext, 1)
+	fallbackBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("fallback backend body"))
+	}))
+	defer fallbackBackend.Close()
+
+	doc := fmt.Sprintf(`
+main: Path("/main") -> loopbackIfStatus(404, "/fallback") -> "%s";
+fallback: Path("/fallback") -> "%s";
+`, mainBackend.URL, fallbackBackend.URL)
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	tp, err := newTestProxyWithParams(doc, Params{
+		Tracing: &TracingParams{
+			Tracer:          tracer,
+			Propagator:      propagation.TraceContext{},
+			LogStreamEvents: true,
+		},
+	})
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	rsp, err := ps.Client().Get(ps.URL + "/main")
+	require.NoError(t, err)
+	body, err := io.ReadAll(rsp.Body)
+	require.NoError(t, err)
+	rsp.Body.Close()
+	assert.Equal(t, http.StatusOK, rsp.StatusCode)
+	assert.Equal(t, "fallback backend body", string(body))
+
+	mainSC := <-mainSCCh
+	fallbackSC := <-fallbackSCCh
+	require.True(t, mainSC.IsValid())
+	require.True(t, fallbackSC.IsValid())
+
+	spans := tracer.FinishedSpans()
+	mainIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "main")
+	require.True(t, ok)
+	mainProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "main")
+	require.True(t, ok)
+	fallbackIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "fallback")
+	require.True(t, ok)
+	fallbackProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "fallback")
+	require.True(t, ok)
+
+	proxyCount := 0
+	traceID := mainIngress.SpanContext.TraceID()
+	for i := range spans {
+		assert.Equal(t, traceID, spans[i].SpanContext.TraceID(), "span %q has different trace ID", spans[i].Name)
+		if spans[i].Name == "proxy" {
+			proxyCount++
+		}
+	}
+	assert.Equal(t, 2, proxyCount)
+
+	assert.Equal(t, mainIngress.SpanContext.SpanID(), mainProxy.Parent.SpanID())
+	assert.Equal(t, fallbackIngress.SpanContext.SpanID(), fallbackProxy.Parent.SpanID())
+
+	fallbackParent, ok := findSpanByID(spans, fallbackIngress.Parent.SpanID())
+	require.True(t, ok)
+	assert.Equal(t, "response_filters", fallbackParent.Name)
+	assert.Equal(t, mainIngress.SpanContext.SpanID(), fallbackParent.Parent.SpanID())
+
+	assert.Equal(t, traceID, mainSC.TraceID())
+	assert.Equal(t, mainProxy.SpanContext.SpanID(), mainSC.SpanID())
+	assert.Equal(t, traceID, fallbackSC.TraceID())
+	assert.Equal(t, fallbackProxy.SpanContext.SpanID(), fallbackSC.SpanID())
+
+	verifyTag(t, mainProxy, HTTPStatusCodeTag, int64(404))
+	verifyNoTag(t, mainProxy, "shadow")
+
+	verifyTag(t, fallbackProxy, HTTPStatusCodeTag, int64(200))
+	verifyNoTag(t, fallbackProxy, "shadow")
+	assert.True(t, hasSpanEvent(fallbackProxy, StreamHeadersEvent))
+	assert.True(t, hasSpanEvent(fallbackProxy, StreamBodyEvent))
+}
+
+func TestTracingLoopbackWithTeeLoopback(t *testing.T) {
+	mainSCCh := make(chan oteltrace.SpanContext, 1)
+	mainBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mainSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("main after loopback"))
+	}))
+	defer mainBackend.Close()
+
+	shadowSCCh := make(chan oteltrace.SpanContext, 1)
+	shadowBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		shadowSCCh <- extractHeaderSpanContext(r.Header)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("shadow after loopback"))
+	}))
+	defer shadowBackend.Close()
+
+	doc := fmt.Sprintf(`
+entry: Path("/entry") -> setPath("/main") -> <loopback>;
+main: Path("/main") -> teeLoopback("shadow-tag") -> "%s";
+shadow: Path("/main") && Tee("shadow-tag") -> "%s";
+`, mainBackend.URL, shadowBackend.URL)
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	tp, err := newTestProxyWithParams(doc, Params{
+		Tracing: &TracingParams{
+			Tracer:          tracer,
+			Propagator:      propagation.TraceContext{},
+			LogStreamEvents: true,
+		},
+	})
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	rsp, err := ps.Client().Get(ps.URL + "/entry")
+	require.NoError(t, err)
+	body, err := io.ReadAll(rsp.Body)
+	require.NoError(t, err)
+	rsp.Body.Close()
+	assert.Equal(t, http.StatusOK, rsp.StatusCode)
+	assert.Equal(t, "main after loopback", string(body))
+
+	mainSC := <-mainSCCh
+	shadowSC := <-shadowSCCh
+	require.True(t, mainSC.IsValid())
+	require.True(t, shadowSC.IsValid())
+
+	var spans tracetest.SpanStubs
+	require.Eventually(t, func() bool {
+		spans = tracer.FinishedSpans()
+		_, hasShadowIngress := findSpanByNameAndRouteID(spans, "ingress", "shadow")
+		_, hasShadowProxy := findSpanByNameAndRouteID(spans, "proxy", "shadow")
+		return hasShadowIngress && hasShadowProxy
+	}, 2*time.Second, 10*time.Millisecond)
+
+	entryIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "entry")
+	require.True(t, ok)
+	mainLoop, ok := findSpanByNameAndRouteID(spans, "loopback", "main")
+	require.True(t, ok)
+	mainProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "main")
+	require.True(t, ok)
+	shadowIngress, ok := findSpanByNameAndRouteID(spans, "ingress", "shadow")
+	require.True(t, ok)
+	shadowProxy, ok := findSpanByNameAndRouteID(spans, "proxy", "shadow")
+	require.True(t, ok)
+
+	proxyCount := 0
+	traceID := entryIngress.SpanContext.TraceID()
+	for i := range spans {
+		assert.Equal(t, traceID, spans[i].SpanContext.TraceID(), "span %q has different trace ID", spans[i].Name)
+		if spans[i].Name == "proxy" {
+			proxyCount++
+		}
+	}
+	assert.Equal(t, 2, proxyCount)
+
+	assert.Equal(t, entryIngress.SpanContext.SpanID(), mainLoop.Parent.SpanID())
+	assert.Equal(t, mainLoop.SpanContext.SpanID(), mainProxy.Parent.SpanID())
+	assert.Equal(t, shadowIngress.SpanContext.SpanID(), shadowProxy.Parent.SpanID())
+
+	shadowParent, ok := findSpanByID(spans, shadowIngress.Parent.SpanID())
+	require.True(t, ok)
+	assert.Equal(t, "request_filters", shadowParent.Name)
+	assert.Equal(t, mainLoop.SpanContext.SpanID(), shadowParent.Parent.SpanID())
+
+	assert.Equal(t, traceID, mainSC.TraceID())
+	assert.Equal(t, mainProxy.SpanContext.SpanID(), mainSC.SpanID())
+	assert.Equal(t, traceID, shadowSC.TraceID())
+	assert.Equal(t, shadowProxy.SpanContext.SpanID(), shadowSC.SpanID())
+
+	verifyTag(t, mainProxy, HTTPStatusCodeTag, int64(200))
+	verifyNoTag(t, mainProxy, "shadow")
+	assert.True(t, hasSpanEvent(mainProxy, StreamHeadersEvent))
+	assert.True(t, hasSpanEvent(mainProxy, StreamBodyEvent))
+
+	verifyTag(t, shadowProxy, HTTPStatusCodeTag, int64(200))
+	verifyTag(t, shadowProxy, "shadow", "true")
+}
+
 type captureNativeOTelSpanID struct{}
 
 func (f *captureNativeOTelSpanID) Name() string { return "captureNativeOTelSpanID" }

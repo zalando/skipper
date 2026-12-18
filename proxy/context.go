@@ -317,6 +317,7 @@ func (c *context) Split() (filters.FilterContext, error) {
 		return nil, errors.New("context: cannot split the context that contains an upgrade request")
 	}
 	cc := c.clone()
+	cc.proxySpan = nil
 	cc.stateBag = map[string]any{}
 	cc.responseWriter = noopFlushedResponseWriter{}
 	cc.metrics = &filterMetrics{
@@ -352,29 +353,42 @@ func (c *context) loopbackInternal(discardResponse bool) {
 		c.proxySpan.End()
 		c.proxySpan = nil
 	}
-	parentCtx := c.request.Context()
+	origCtx := c.request.Context()
+	parentCtx := origCtx
 	if c.parentSpan != nil {
 		parentCtx = trace.ContextWithSpan(parentCtx, c.parentSpan)
 	}
-	_, loopSpan := c.tracer.Start(parentCtx, c.proxy.tracing.initialOperationName)
+	loopCtx, loopSpan := c.tracer.Start(
+		parentCtx,
+		c.proxy.tracing.initialOperationName,
+		trace.WithSpanKind(trace.SpanKindServer),
+	)
 	defer loopSpan.End()
-	err := c.proxy.do(c, loopSpan)
-	if discardResponse && c.response != nil && c.response.Body != nil {
-		if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
-			c.Logger().Errorf("context: error while discarding remainder response body: %v.", err)
-		}
-		err := c.response.Body.Close()
-		if err != nil {
-			c.Logger().Errorf("context: error during closing the response body: %v", err)
-		}
-
-		// span tag `shadow: true` should only be set if the response is discarded
-		c.proxy.tracing.setTag(c.proxySpan, "shadow", "true")
+	c.request = c.request.WithContext(loopCtx)
+	if !discardResponse {
+		defer func() {
+			c.request = c.request.WithContext(origCtx)
+		}()
 	}
+	err := c.proxy.do(c, loopSpan)
+	if discardResponse {
+		if c.response != nil && c.response.Body != nil {
+			if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
+				c.Logger().Errorf("context: error while discarding remainder response body: %v.", err)
+			}
+			err := c.response.Body.Close()
+			if err != nil {
+				c.Logger().Errorf("context: error during closing the response body: %v", err)
+			}
 
-	if c.proxySpan != nil {
-		c.proxySpan.End()
-		c.proxySpan = nil
+			// span tag `shadow: true` should only be set if the response is discarded
+			c.proxy.tracing.setTag(c.proxySpan, "shadow", "true")
+		}
+
+		if c.proxySpan != nil {
+			c.proxySpan.End()
+			c.proxySpan = nil
+		}
 	}
 
 	perr, ok := err.(*proxyError)
