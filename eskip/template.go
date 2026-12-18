@@ -23,6 +23,9 @@ type Template struct {
 type TemplateContext interface {
 	PathParam(string) string
 
+	// LookupTemplate resolves a custom placeholder name or returns an empty value.
+	LookupTemplate(string) string
+
 	Request() *http.Request
 
 	Response() *http.Response
@@ -56,10 +59,9 @@ func (t *Template) Apply(get TemplateGetter) string {
 // ApplyContext evaluates the template using template context to resolve the
 // placeholders. Returns true if all placeholders resolved to non-empty values.
 // Built-in lookups keep their existing return and fallback behavior. When resolution
-// reaches an empty path parameter, it calls LookupTemplate(string) string if the
-// context implements that method. Missing request headers, query parameters, and
-// cookies return directly. Response headers without a response and request.clientIP
-// with an invalid remote address reach the path-parameter fallback.
+// reaches an empty path parameter, it calls LookupTemplate. Missing request headers,
+// query parameters, and cookies return directly. Response headers without a response
+// and request.clientIP with an invalid remote address reach the path-parameter fallback.
 func (t *Template) ApplyContext(ctx TemplateContext) (string, bool) {
 	return t.apply(func(key string) string {
 		if h := strings.TrimPrefix(key, "request.header."); h != key {
@@ -100,10 +102,7 @@ func (t *Template) ApplyContext(ctx TemplateContext) (string, bool) {
 		if value := ctx.PathParam(key); value != "" {
 			return value
 		}
-		if lookup, ok := ctx.(interface{ LookupTemplate(string) string }); ok {
-			return lookup.LookupTemplate(key)
-		}
-		return ""
+		return ctx.LookupTemplate(key)
 	})
 }
 

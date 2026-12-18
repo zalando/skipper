@@ -458,6 +458,10 @@ Applications that use Skipper as a Go library can configure
 When using `proxy.WithParams` directly, set `proxy.Params.CustomTemplateLookup`
 instead.
 
+Implementations of `eskip.TemplateContext` and `filters.FilterContext` must provide
+`LookupTemplate(string) string`. Existing custom implementations must add this
+method; implementations without custom lookups can return an empty string.
+
 The callback extends the existing path-parameter fallback in
 `eskip.Template.ApplyContext`. Built-in lookups keep their current behavior.
 When resolution reaches a path parameter and its value is empty, the callback

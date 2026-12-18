@@ -109,10 +109,10 @@ func TestTemplateApplyContextCustomLookup(t *testing.T) {
 			t.Fatalf("lookup called for a built-in value: %#v", names)
 		}
 	}
-	legacy := &filtertest.Context{FParams: map[string]string{"custom.key": "legacy"}}
-	result, ok = NewTemplate("${custom.key}").ApplyContext(legacy)
-	if result != "legacy" || !ok {
-		t.Fatalf("legacy context result %q, resolved=%v", result, ok)
+	plain := &filtertest.Context{FParams: map[string]string{"custom.key": "path"}}
+	result, ok = NewTemplate("${custom.key}/${missing}").ApplyContext(plain)
+	if result != "path/" || ok {
+		t.Fatalf("no-op lookup result %q, resolved=%v", result, ok)
 	}
 	empty := &templateLookupContext{Context: &filtertest.Context{}, lookup: func(string) string { return "" }}
 	result, ok = NewTemplate("${unknown}").ApplyContext(empty)

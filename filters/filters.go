@@ -91,6 +91,9 @@ type FilterContext interface {
 	// name as the key.
 	PathParam(string) string
 
+	// LookupTemplate resolves a custom placeholder name or returns an empty value.
+	LookupTemplate(string) string
+
 	// Provides a read-write state bag, unique to a request and shared by all
 	// the filters in the route.
 	StateBag() map[string]any

@@ -55,6 +55,9 @@ func (fc *Context) OutgoingHost() string                { return fc.FOutgoingHos
 func (fc *Context) SetOutgoingHost(h string)            { fc.FOutgoingHost = h }
 func (fc *Context) Metrics() filters.Metrics            { return fc.FMetrics }
 
+// LookupTemplate returns an empty value for custom template placeholders.
+func (fc *Context) LookupTemplate(string) string { return "" }
+
 func (fc *Context) ResponseController() *http.ResponseController {
 	return http.NewResponseController(fc.FResponseWriter)
 }

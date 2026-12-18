@@ -36,6 +36,7 @@ func (fc *filterContext) BackendUrl() string                    { return "" }
 func (fc *filterContext) OutgoingHost() string                  { return "" }
 func (fc *filterContext) SetOutgoingHost(string)                {}
 func (fc *filterContext) PathParam(string) string               { return "" }
+func (fc *filterContext) LookupTemplate(string) string          { return "" }
 func (fc *filterContext) RouteId() string                       { return "" }
 func (fc *filterContext) Metrics() filters.Metrics              { return fc.metrics }
 func (fc *filterContext) Tracer() ot.Tracer                     { return nil }
