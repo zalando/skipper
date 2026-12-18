@@ -200,6 +200,10 @@ func (br *BackendReference) GetName() string    { return br.BackendName }
 func (br *BackendReference) GetWeight() float64 { return float64(br.Weight) }
 
 type RouteSpec struct {
+	// Name optionally identifies the route to generate a stable route ID
+	// independent of route ordering.
+	Name string `json:"name,omitempty"`
+
 	// Path specifies Path predicate, only one of Path or PathSubtree is allowed
 	Path string `json:"path,omitempty"`
 

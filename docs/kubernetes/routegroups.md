@@ -223,6 +223,73 @@ set of routes will be generated for the route group.
 Important to bear in mind about the path fields, that the plain 'path' means exact path match, while
 'pathSubtree' behaves as a path prefix, and so it is more similar to the path in the Ingress specification.
 
+### Route names
+
+By default, Skipper generates positional route IDs for RouteGroup routes using the format
+`kube_rg__<namespace>__<routegroup>__<method>__<routeIndex>_<backendIndex>`. Because the route ID includes
+`<routeIndex>`, inserting, removing, or reordering routes in `spec.routes` shifts the route IDs of subsequent
+routes, which causes Prometheus metric series keyed by the `route` label to shift as well.
+
+You can set an optional `name` on any entry in `spec.routes` to generate a stable route ID independent of
+route ordering:
+
+```yaml
+apiVersion: zalando.org/v1
+kind: RouteGroup
+metadata:
+  name: my-routegroup
+  namespace: prod
+spec:
+  hosts:
+  - api.example.org
+  backends:
+  - name: contacts-svc
+    type: service
+    serviceName: contacts-service
+    servicePort: 80
+  defaultBackends:
+  - backendName: contacts-svc
+  routes:
+  - name: contacts
+    pathSubtree: /contacts
+```
+
+For a named route with no method restriction (or a single HTTP method), Skipper generates a route ID of the
+form `kube_rg__<namespace>__<routegroup>__<routeName>_<backendIndex>`. For the example above, the generated
+route ID and Prometheus `route` metric label is:
+
+```text
+kube_rg__prod__my_routegroup__contacts_0
+```
+
+When a named route specifies multiple distinct HTTP methods (for example `methods: [GET, POST]`), Skipper
+retains a lowercase method discriminator so each generated route remains unique:
+
+```text
+kube_rg__prod__my_routegroup__contacts__get_0
+kube_rg__prod__my_routegroup__contacts__post_0
+```
+
+Additional behavior and notes:
+
+- **Normalization:** Namespace, RouteGroup name, route name, and method are normalized by replacing any
+  character outside `[a-zA-Z0-9_]` with `_`. Internal east-west range routes preserve the `internal_`
+  namespace prefix (for example `kube_rg__internal_prod__my_routegroup__contacts_0`), and multiple backends
+  retain their `_<backendIndex>` suffix.
+- **Unset or empty names:** Routes with an omitted or empty `name` keep the existing positional route ID
+  format. Existing RouteGroup configurations retain their current route IDs unchanged.
+- **Collision handling and fallback:** Conflicts are detected before route IDs are assigned, so route
+  ordering does not determine which route receives a name. If two or more routes would produce the same
+  generated route ID (such as duplicate names, names that normalize identically like `my-route` and
+  `my_route`, or a route name that collides with another route's positional ID), Skipper logs a warning and
+  falls back to positional route IDs for all conflicting named routes.
+- **Renaming routes:** Changing a route's `name` changes its generated route ID and therefore starts a new
+  metric series.
+- **Other route-ID consumers:** Because naming is applied during RouteGroup conversion, the generated route
+  ID is also visible to tracing and any other consumers of Skipper route IDs.
+- **CRD upgrade required:** Operators must update the installed `routegroups.zalando.org` CRD manifest so
+  Kubernetes accepts and preserves the `spec.routes[].name` field.
+
 See also:
 
 - [predicates](../reference/predicates.md)
