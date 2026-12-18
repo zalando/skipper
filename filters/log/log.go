@@ -205,6 +205,8 @@ func (ual *unverifiedAuditLogSpec) CreateFilter(args []any) (filters.Filter, err
 
 func (ual *unverifiedAuditLogFilter) Request(ctx filters.FilterContext) {
 	req := ctx.Request()
+	req.Header.Del(UnverifiedAuditHeader) // https://github.com/zalando/skipper/security/advisories/GHSA-pr9p-gcff-7g4p
+
 	ahead := req.Header.Get(authHeaderName)
 	tv := strings.TrimPrefix(ahead, authHeaderPrefix)
 	if tv == ahead {
@@ -219,7 +221,7 @@ func (ual *unverifiedAuditLogFilter) Request(ctx filters.FilterContext) {
 	for i := 0; i < len(ual.TokenKeys); i++ {
 		if k, ok := token.Claims[ual.TokenKeys[i]]; ok {
 			if v, ok2 := k.(string); ok2 {
-				req.Header.Add(UnverifiedAuditHeader, cleanSub(v))
+				req.Header.Set(UnverifiedAuditHeader, cleanSub(v))
 				return
 			}
 		}
