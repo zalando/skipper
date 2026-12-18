@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/logging"
@@ -827,4 +829,203 @@ func waitForMeasure(t *testing.T, m *metricstest.MockMetrics, key string) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func TestForwardPreProcessorWithDefsByClientCache(t *testing.T) {
+	const target = "http://forward.example"
+
+	newRouting := func(t *testing.T, dcs ...routing.DataClient) (*routing.Routing, *loggingtest.Logger) {
+		t.Helper()
+
+		tl := loggingtest.New()
+		rt := routing.New(routing.Options{
+			DataClients:    dcs,
+			FilterRegistry: builtin.MakeRegistry(),
+			PreProcessors:  []routing.PreProcessor{eskip.ForwardPreProcessor(target)},
+			PollTimeout:    time.Millisecond,
+			Log:            tl,
+		})
+		t.Cleanup(func() {
+			rt.Close()
+			tl.Close()
+		})
+
+		require.NoError(t, tl.WaitForN("route settings applied", len(dcs), time.Second))
+		tl.Reset()
+		return rt, tl
+	}
+
+	assertForwardAndLoop := func(t *testing.T, rt *routing.Routing, path, routeID string) string {
+		t.Helper()
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.org"+path, nil)
+		r, _ := rt.Route(req)
+		require.NotNil(t, r, "expected forward route %q for %s", routeID, path)
+		require.Equal(t, routeID, r.Id)
+		require.Equal(t, eskip.BackendType(eskip.NetworkBackend), r.BackendType)
+		require.Equal(t, target, r.Backend)
+		require.Len(t, r.Route.Filters, 1)
+		require.Equal(t, "appendRequestHeader", r.Route.Filters[0].Name)
+		require.Len(t, r.Route.Filters[0].Args, 2)
+
+		flag, ok := r.Route.Filters[0].Args[1].(string)
+		require.True(t, ok)
+
+		loopReq := httptest.NewRequest(http.MethodGet, "http://example.org"+path, nil)
+		loopReq.Header.Set("x-skipper-request-flags", flag)
+		lr, _ := rt.Route(loopReq)
+		require.NotNil(t, lr, "expected loop route %q for %s", routeID+"_loop", path)
+		assert.Equal(t, routeID+"_loop", lr.Id)
+		assert.Equal(t, eskip.BackendType(eskip.ShuntBackend), lr.BackendType)
+
+		return flag
+	}
+
+	t.Run("two dataclients unrelated upsert update delete on dc2", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dc1, err := testdataclient.NewDoc(`fwd1: Path("/fwd1") -> <forward>;`)
+			require.NoError(t, err)
+			defer dc1.Close()
+
+			dc2, err := testdataclient.NewDoc(`other: Path("/other") -> <shunt>;`)
+			require.NoError(t, err)
+			defer dc2.Close()
+
+			rt, tl := newRouting(t, dc1, dc2)
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc2.UpdateDoc(`other2: Path("/other2") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc2.UpdateDoc(`other: Path("/other-v2") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc2.UpdateDoc("", []string{"other"}))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+		})
+	})
+
+	t.Run("two dataclients both with forward routes dc2 updates and deletes its route", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dc1, err := testdataclient.NewDoc(`fwd1: Path("/fwd1") -> <forward>;`)
+			require.NoError(t, err)
+			defer dc1.Close()
+
+			dc2, err := testdataclient.NewDoc(`fwd2: Path("/fwd2") -> <forward>;`)
+			require.NoError(t, err)
+			defer dc2.Close()
+
+			rt, tl := newRouting(t, dc1, dc2)
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+			assertForwardAndLoop(t, rt, "/fwd2", "fwd2")
+
+			require.NoError(t, dc2.UpdateDoc(`fwd2: Path("/fwd2-v2") -> <forward>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+			fwd2Flag := assertForwardAndLoop(t, rt, "/fwd2-v2", "fwd2")
+
+			require.NoError(t, dc2.UpdateDoc("", []string{"fwd2"}))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			req := httptest.NewRequest(http.MethodGet, "http://example.org/fwd2-v2", nil)
+			r, _ := rt.Route(req)
+			assert.Nil(t, r)
+
+			loopReq := httptest.NewRequest(http.MethodGet, "http://example.org/fwd2-v2", nil)
+			loopReq.Header.Set("x-skipper-request-flags", fwd2Flag)
+			lr, _ := rt.Route(loopReq)
+			assert.Nil(t, lr)
+		})
+	})
+
+	t.Run("single dataclient unrelated incremental update", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dc, err := testdataclient.NewDoc(`
+				fwd1: Path("/fwd1") -> <forward>;
+				other: Path("/other") -> <shunt>;
+			`)
+			require.NoError(t, err)
+			defer dc.Close()
+
+			rt, tl := newRouting(t, dc)
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc.UpdateDoc(`other: Path("/other-v2") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc.UpdateDoc("", []string{"other"}))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+		})
+	})
+
+	t.Run("two dataclients forward to shunt and back to forward", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dc1, err := testdataclient.NewDoc(`fwd1: Path("/fwd1") -> <forward>;`)
+			require.NoError(t, err)
+			defer dc1.Close()
+
+			dc2, err := testdataclient.NewDoc(`other: Path("/other") -> <shunt>;`)
+			require.NoError(t, err)
+			defer dc2.Close()
+
+			rt, tl := newRouting(t, dc1, dc2)
+			flag := assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc1.UpdateDoc(`fwd1: Path("/fwd1") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+
+			loopReq := httptest.NewRequest(http.MethodGet, "http://example.org/fwd1", nil)
+			loopReq.Header.Set("x-skipper-request-flags", flag)
+			r, _ := rt.Route(loopReq)
+			require.NotNil(t, r)
+			assert.Equal(t, "fwd1", r.Id)
+			assert.Equal(t, eskip.BackendType(eskip.ShuntBackend), r.BackendType)
+
+			require.NoError(t, dc1.UpdateDoc(`fwd1: Path("/fwd1") -> <forward>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			require.NoError(t, dc2.UpdateDoc(`other: Path("/other-v2") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+		})
+	})
+
+	t.Run("two dataclients failed update triggers LoadAll reset", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			dc1, err := testdataclient.NewDoc(`fwd1: Path("/fwd1") -> <forward>;`)
+			require.NoError(t, err)
+			defer dc1.Close()
+
+			dc2, err := testdataclient.NewDoc(`other: Path("/other") -> <shunt>;`)
+			require.NoError(t, err)
+			defer dc2.Close()
+
+			rt, tl := newRouting(t, dc1, dc2)
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			dc2.FailNext()
+			require.NoError(t, dc2.UpdateDoc(`other: Path("/other-v2") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			tl.Reset()
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+
+			dc1.FailNext()
+			require.NoError(t, dc1.UpdateDoc(`other1: Path("/other1") -> <shunt>;`, nil))
+			require.NoError(t, tl.WaitFor("route settings applied", time.Second))
+			assertForwardAndLoop(t, rt, "/fwd1", "fwd1")
+		})
+	})
 }

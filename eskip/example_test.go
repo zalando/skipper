@@ -21,7 +21,6 @@ import (
 	"net/http/httptest"
 
 	"github.com/zalando/skipper/eskip"
-	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/proxy/proxytest"
 	"github.com/zalando/skipper/routing"
@@ -237,9 +236,7 @@ func ExampleForwardBackend() {
 	doc := `r: * -> <forward>;`
 	routes := eskip.MustParse(doc)
 
-	spec := builtin.NewStatus()
-	fr := make(filters.Registry)
-	fr.Register(spec)
+	fr := builtin.MakeRegistry()
 
 	dc := testdataclient.New(routes)
 	defer dc.Close()

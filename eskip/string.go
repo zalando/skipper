@@ -147,6 +147,8 @@ func (r *Route) backendString() string {
 		return "<loopback>"
 	case r.BackendType == DynamicBackend:
 		return "<dynamic>"
+	case r.BackendType == ForwardBackend:
+		return "<forward>"
 	default:
 		return r.Backend
 	}

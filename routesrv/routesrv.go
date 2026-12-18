@@ -21,12 +21,14 @@ import (
 
 	"github.com/zalando/skipper"
 	"github.com/zalando/skipper/dataclients/kubernetes"
+	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/auth"
 	"github.com/zalando/skipper/filters/builtin"
 	tlsfilters "github.com/zalando/skipper/filters/tls"
 	"github.com/zalando/skipper/metrics"
 	sotel "github.com/zalando/skipper/otel"
+	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/secrets/certregistry"
 	"github.com/zalando/skipper/tracing"
 )
@@ -70,7 +72,6 @@ func New(opts skipper.Options) (*RouteServer, error) {
 	metricsHandler := metrics.NewHandler(mopt, m)
 
 	rs := &RouteServer{}
-
 	tracer, shutdown, err := tracerInstance(&opts)
 	if err != nil {
 		return nil, err
@@ -89,8 +90,8 @@ func New(opts skipper.Options) (*RouteServer, error) {
 	bs := &eskipBytesStatus{
 		b: b,
 	}
-	mux := http.NewServeMux()
 
+	mux := http.NewServeMux()
 	mux.Handle("/routes", b)
 	mux.Handle("/routes/{zone}", b)
 	mux.Handle(healthPath, bs)
@@ -112,10 +113,16 @@ func New(opts skipper.Options) (*RouteServer, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var oauthConfig *auth.OAuthConfig
 	if opts.EnableOAuth2GrantFlow /* explicitly enable grant flow */ {
 		oauthConfig = &auth.OAuthConfig{}
 		oauthConfig.CallbackPath = opts.OAuth2CallbackPath
+	}
+
+	var forwardBackendPreProcessor routing.PreProcessor
+	if opts.ForwardBackendURL != "" {
+		forwardBackendPreProcessor = eskip.ForwardPreProcessor(opts.ForwardBackendURL)
 	}
 
 	var rh *RedisHandler
@@ -180,17 +187,18 @@ func New(opts skipper.Options) (*RouteServer, error) {
 	}
 
 	rs.poller = &poller{
-		client:              dataclient,
-		timeout:             opts.SourcePollTimeout,
-		b:                   b,
-		quit:                make(chan struct{}),
-		defaultFilters:      opts.DefaultFilters,
-		editRoute:           opts.EditRoute,
-		cloneRoute:          opts.CloneRoute,
-		oauth2Config:        oauthConfig,
-		tracer:              tracer,
-		metrics:             m,
-		isBalancedDataPlane: dataclient.ClusterClient.IsBalancedDataPlane,
+		client:                     dataclient,
+		timeout:                    opts.SourcePollTimeout,
+		b:                          b,
+		quit:                       make(chan struct{}),
+		defaultFilters:             opts.DefaultFilters,
+		editRoute:                  opts.EditRoute,
+		cloneRoute:                 opts.CloneRoute,
+		oauth2Config:               oauthConfig,
+		forwardBackendPreProcessor: forwardBackendPreProcessor,
+		tracer:                     tracer,
+		metrics:                    m,
+		isBalancedDataPlane:        dataclient.ClusterClient.IsBalancedDataPlane,
 	}
 
 	rs.wg = &sync.WaitGroup{}

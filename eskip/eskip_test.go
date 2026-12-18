@@ -1,6 +1,7 @@
 package eskip
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -812,6 +813,127 @@ func TestFilterString(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestForwardPreProcessor(t *testing.T) {
+	t.Run("rewrites forward route and appends loop route", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> status(254) -> <forward>; r2: Path("/health") -> <shunt>;`)
+		got := ForwardPreProcessor(target).Do(routes)
+
+		assert.Len(t, got, 3)
+
+		flag := forwardLoopFlag("r1", target)
+		assert.Equal(t, "r1", got[0].Id)
+		assert.Equal(t, BackendType(NetworkBackend), got[0].BackendType)
+		assert.Equal(t, target, got[0].Backend)
+		assert.Equal(t, []*Filter{{Name: "appendRequestHeader", Args: []interface{}{"x-skipper-request-flags", flag}}}, got[0].Filters)
+
+		assert.Equal(t, "r2", got[1].Id)
+		assert.Equal(t, BackendType(ShuntBackend), got[1].BackendType)
+
+		assert.Equal(t, "r1_loop", got[2].Id)
+		assert.Equal(t, BackendType(ShuntBackend), got[2].BackendType)
+		assert.Equal(t, "", got[2].Backend)
+		assert.Contains(t, got[2].Predicates, &Predicate{
+			Name: "HeaderRegexp",
+			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
+		})
+	})
+
+	t.Run("empty target leaves routes unchanged", func(t *testing.T) {
+		routes := MustParse(`r1: * -> <forward>;`)
+		got := ForwardPreProcessor("").Do(routes)
+		assert.Len(t, got, 1)
+		assert.Equal(t, BackendType(ForwardBackend), got[0].BackendType)
+	})
+
+	t.Run("same route ID with different targets produces distinct flags", func(t *testing.T) {
+		flagA := forwardLoopFlag("r1", "http://cluster-b.example")
+		flagB := forwardLoopFlag("r1", "http://cluster-c.example")
+		assert.NotEqual(t, flagA, flagB)
+		assert.Equal(t, flagA, forwardLoopFlag("r1", "http://cluster-b.example"))
+	})
+
+	t.Run("forward backend roundtrip string", func(t *testing.T) {
+		routes := MustParse(`r1: PathSubtree("/") -> <forward>;`)
+		s := String(routes...)
+		assert.Contains(t, s, "<forward>")
+		parsed, err := Parse(s)
+		assert.NoError(t, err)
+		assert.True(t, EqLists(routes, parsed))
+	})
+
+	t.Run("does not mutate input routes", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> status(254) -> <forward>; r2: Path("/health") -> <shunt>;`)
+		orig := []*Route{routes[0].Copy(), routes[1].Copy()}
+
+		pp := ForwardPreProcessor(target)
+		first := pp.Do(routes)
+		assert.True(t, EqLists(orig, routes))
+
+		second := pp.Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.True(t, EqLists(first, second))
+		assert.Len(t, second, 3)
+		assert.Equal(t, "r1_loop", second[2].Id)
+	})
+
+	t.Run("replaces Traffic and TrafficSegment with True in loop route", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`
+			r1: Path("/orders") && Traffic(0.1) -> <forward>;
+			r2: Path("/items") && TrafficSegment(0.0, 0.5) -> <forward>;
+		`)
+		orig := []*Route{routes[0].Copy(), routes[1].Copy()}
+
+		got := ForwardPreProcessor(target).Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.Len(t, got, 4)
+
+		assert.Contains(t, got[0].Predicates, &Predicate{Name: "Traffic", Args: []interface{}{0.1}})
+		assert.Contains(t, got[1].Predicates, &Predicate{Name: "TrafficSegment", Args: []interface{}{0.0, 0.5}})
+
+		assert.Equal(t, "r1_loop", got[2].Id)
+		assert.Contains(t, got[2].Predicates, &Predicate{Name: "True"})
+		for _, p := range got[2].Predicates {
+			assert.NotEqual(t, "Traffic", p.Name)
+		}
+
+		assert.Equal(t, "r2_loop", got[3].Id)
+		assert.Contains(t, got[3].Predicates, &Predicate{Name: "True"})
+		for _, p := range got[3].Predicates {
+			assert.NotEqual(t, "TrafficSegment", p.Name)
+		}
+	})
+
+	t.Run("preserves annotate filters in forward and loop routes", func(t *testing.T) {
+		target := "http://forward.example"
+		routes := MustParse(`r1: PathSubtree("/api") -> annotate("k1", "v1") -> status(254) -> annotate("k2", "v2") -> setRequestHeader("X-Drop", "1") -> <forward>;`)
+		orig := []*Route{routes[0].Copy()}
+
+		got := ForwardPreProcessor(target).Do(routes)
+		assert.True(t, EqLists(orig, routes))
+		assert.Len(t, got, 2)
+
+		flag := forwardLoopFlag("r1", target)
+		assert.Equal(t, "r1", got[0].Id)
+		assert.Equal(t, []*Filter{
+			{Name: "annotate", Args: []interface{}{"k1", "v1"}},
+			{Name: "annotate", Args: []interface{}{"k2", "v2"}},
+			{Name: "appendRequestHeader", Args: []interface{}{"x-skipper-request-flags", flag}},
+		}, got[0].Filters)
+
+		assert.Equal(t, "r1_loop", got[1].Id)
+		assert.Equal(t, []*Filter{
+			{Name: "annotate", Args: []interface{}{"k1", "v1"}},
+			{Name: "annotate", Args: []interface{}{"k2", "v2"}},
+			{Name: "setResponseHeader", Args: []interface{}{"x-skipper-response-flags", `routing-loop-detected in route "r1"`}},
+			{Name: "status", Args: []interface{}{465}},
+			{Name: "inlineContent", Args: []interface{}{`routing-loop-detected in route "r1"`}},
+		}, got[1].Filters)
+	})
 }
 
 func BenchmarkParsePredicates(b *testing.B) {
