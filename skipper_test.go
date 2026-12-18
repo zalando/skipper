@@ -9,6 +9,7 @@ import (
 	"net/http"
 	stdlibhttptest "net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1222,5 +1223,20 @@ func TestPriorityRoutesInlineAndFileComposed(t *testing.T) {
 			rsp.Body.Close()
 			assert.Equal(t, tt.wantStatus, rsp.StatusCode)
 		})
+	}
+}
+
+func TestGetLogOutputFileMode(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "access.log")
+
+	w, err := getLogOutput(name)
+	require.NoError(t, err)
+	t.Cleanup(func() { w.(io.Closer).Close() })
+
+	fi, err := os.Stat(name)
+	require.NoError(t, err)
+
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		t.Errorf("log file is accessible by group or other: %#o", perm)
 	}
 }
