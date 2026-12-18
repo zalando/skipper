@@ -222,6 +222,7 @@ func newAuthProxy(t *testing.T, config *auth.OAuthConfig, routes []*eskip.Route,
 
 	if len(hosts) > 0 {
 		pc.Certificates = []tls.Certificate{proxytest.NewCertificate(hosts...)}
+		pc.Resolver = dnstest.LoopbackResolver(t, hosts[0], hosts[1:]...)
 	}
 
 	proxy := pc.Create()
@@ -320,8 +321,6 @@ func TestGrantFlow(t *testing.T) {
 		applicationDomain  = "foo.skipper.test"
 		expectCookieDomain = "skipper.test"
 	)
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()
@@ -551,8 +550,6 @@ func TestGrantTokenCookieRemoveSubDomains(t *testing.T) {
 		expectCookieDomain = applicationDomain
 	)
 
-	dnstest.LoopbackNames(t, applicationDomain)
-
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()
 
@@ -593,8 +590,6 @@ func TestGrantCallbackRedirectsToTheInitialRequestDomain(t *testing.T) {
 		callbackDomain    = "callback.skipper.test"
 		callbackPath      = "/a-callback"
 	)
-
-	dnstest.LoopbackNames(t, applicationDomain, callbackDomain)
 
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()
@@ -655,8 +650,6 @@ func TestGrantCallbackRedirectsToTheInitialRequestDomain(t *testing.T) {
 func TestGrantTokenCookieDomainZeroRemovedSubdomains(t *testing.T) {
 	const applicationDomain = "foo.skipper.test"
 
-	dnstest.LoopbackNames(t, applicationDomain)
-
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()
 
@@ -701,8 +694,6 @@ func TestGrantTokenCookieDomainZeroRemovedSubdomains(t *testing.T) {
 
 func TestGrantTokenCookieDomainOneRemovedSubdomains(t *testing.T) {
 	const applicationDomain = "foo.skipper.test"
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()
@@ -840,8 +831,6 @@ func TestGrantCredentialsFile(t *testing.T) {
 		barDomain = "bar.skipper.test"
 	)
 
-	dnstest.LoopbackNames(t, fooDomain, barDomain)
-
 	secretsDir := t.TempDir()
 
 	clientIdFile := secretsDir + "/test-client-id"
@@ -908,8 +897,6 @@ func TestGrantCredentialsPlaceholder(t *testing.T) {
 		fooDomain = "foo.skipper.test"
 		barDomain = "bar.skipper.test"
 	)
-
-	dnstest.LoopbackNames(t, fooDomain, barDomain)
 
 	secretsDir := t.TempDir()
 
@@ -1045,8 +1032,6 @@ func TestGrantLoginRedirectForRequestWithTrailingQuestionMark(t *testing.T) {
 		applicationDomain = "foo.skipper.test"
 		callbackPath      = "/a-callback"
 	)
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	provider := newGrantTestAuthServer(testToken, testAccessCode)
 	defer provider.Close()

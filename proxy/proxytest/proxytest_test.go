@@ -35,8 +35,6 @@ func TestNew(t *testing.T) {
 }
 
 func TestHttps(t *testing.T) {
-	dnstest.LoopbackNames(t, "foo.skipper.test", "bar.skipper.test")
-
 	p := proxytest.Config{
 		RoutingOptions: routing.Options{
 			FilterRegistry: builtin.MakeRegistry(),
@@ -49,6 +47,7 @@ func TestHttps(t *testing.T) {
 		Certificates: []tls.Certificate{
 			proxytest.NewCertificate("127.0.0.1", "::1", "foo.skipper.test", "bar.skipper.test"),
 		},
+		Resolver: dnstest.LoopbackResolver(t, "foo.skipper.test", "bar.skipper.test"),
 	}.Create()
 	defer p.Close()
 

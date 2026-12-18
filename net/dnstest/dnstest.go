@@ -12,25 +12,24 @@ import (
 	"github.com/miekg/dns"
 )
 
-// LoopbackNames replaces net.DefaultResolver with a resolver that resolves
-// configured names to 127.0.0.1 and fails to resolve any other name.
-// Uses t.Cleanup to restore resolver after the test.
-func LoopbackNames(t *testing.T, first string, rest ...string) {
+// LoopbackResolver returns a *net.Resolver that resolves configured names to
+// 127.0.0.1 and fails to resolve any other name.
+// Uses t.Cleanup to shut down the backing DNS server after the test.
+func LoopbackResolver(t *testing.T, first string, rest ...string) *net.Resolver {
 	mux := dns.NewServeMux()
 	mux.HandleFunc(".", newDnsHandler(append(rest, first)))
 
 	s, err := startServer(mux)
 	if err != nil {
 		t.Fatal(err)
-		return
+		return nil
 	}
-	defaultResolver := net.DefaultResolver
-	net.DefaultResolver = serverResolver(s)
 
 	t.Cleanup(func() {
-		net.DefaultResolver = defaultResolver
 		s.Shutdown()
 	})
+
+	return serverResolver(s)
 }
 
 type dnsHandler struct {
@@ -87,7 +86,7 @@ func (h *dnsHandler) nameError(w dns.ResponseWriter, r *dns.Msg) {
 func startServer(handler dns.Handler) (*dns.Server, error) {
 	ready := make(chan error, 1)
 	server := &dns.Server{
-		Addr:              ":0",
+		Addr:              "127.0.0.1:0",
 		Net:               "udp",
 		Handler:           handler,
 		NotifyStartedFunc: func() { ready <- nil },
@@ -97,6 +96,11 @@ func startServer(handler dns.Handler) (*dns.Server, error) {
 }
 
 func serverResolver(server *dns.Server) *net.Resolver {
+	serverAddr := server.PacketConn.LocalAddr().String()
+	dialer := &net.Dialer{
+		Timeout:  1 * time.Second,
+		Resolver: &net.Resolver{},
+	}
 	return &net.Resolver{
 		PreferGo:     true,
 		StrictErrors: true,
@@ -104,8 +108,7 @@ func serverResolver(server *dns.Server) *net.Resolver {
 			if network != "udp" {
 				return nil, fmt.Errorf("unsupported network: %s", network)
 			}
-			dialer := net.Dialer{Timeout: 1 * time.Second}
-			return dialer.DialContext(ctx, network, server.PacketConn.LocalAddr().String())
+			return dialer.DialContext(ctx, network, serverAddr)
 		},
 	}
 }

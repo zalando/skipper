@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/skipper/eskip"
-	"github.com/zalando/skipper/net/dnstest"
 )
 
 // newPKCEAuthServer is newIdentityAuthServer with S256 PKCE: it remembers the
@@ -91,8 +90,6 @@ func newPKCEAuthServer() *httptest.Server {
 // is bound to nothing that only the browser which started the flow holds.
 func TestGrantAuthorizationCodeInjection(t *testing.T) {
 	const applicationDomain = "foo.skipper.test"
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	provider := newPKCEAuthServer()
 	defer provider.Close()

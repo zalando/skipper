@@ -1236,7 +1236,11 @@ func TestCreateFilterOIDCWithSecretRefMissingSecretFails(t *testing.T) {
 }
 
 func TestOIDCSetup(t *testing.T) {
-	dnstest.LoopbackNames(t, "skipper.test", "foo.skipper.test", "bar.foo.skipper.test")
+	resolver := dnstest.LoopbackResolver(t, "skipper.test", "foo.skipper.test", "bar.foo.skipper.test")
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{Resolver: resolver}).DialContext,
+	}
+	t.Cleanup(tr.CloseIdleConnections)
 
 	setHostname := func(u *url.URL, name string) {
 		if name != "" {
@@ -1542,8 +1546,9 @@ func TestOIDCSetup(t *testing.T) {
 
 			// client with cookie handling to support 127.0.0.1 with ports
 			client := http.Client{
-				Timeout: 1 * time.Second,
-				Jar:     newInsecureCookieJar(),
+				Timeout:   1 * time.Second,
+				Jar:       newInsecureCookieJar(),
+				Transport: tr,
 			}
 			client.Jar.SetCookies(reqURL, tc.cookies)
 

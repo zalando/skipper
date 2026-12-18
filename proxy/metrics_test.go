@@ -72,8 +72,6 @@ func TestMetricsUncompressed(t *testing.T) {
 }
 
 func TestMeasureResponseSize(t *testing.T) {
-	dnstest.LoopbackNames(t, "foo.skipper.test", "bar.skipper.test")
-
 	m := &metricstest.MockMetrics{}
 	defer m.Close()
 
@@ -93,6 +91,7 @@ func TestMeasureResponseSize(t *testing.T) {
 			bar: Host("^bar[.]skipper[.]test") -> "%s";
 		`, backend.URL, backend.URL)),
 		ProxyParams: proxy.Params{Metrics: m},
+		Resolver:    dnstest.LoopbackResolver(t, "foo.skipper.test", "bar.skipper.test"),
 	}.Create()
 	defer p.Close()
 
@@ -119,8 +118,6 @@ func TestMeasureResponseSize(t *testing.T) {
 }
 
 func TestMeasureBackendRequestHeader(t *testing.T) {
-	dnstest.LoopbackNames(t, "foo.skipper.test", "bar.skipper.test")
-
 	m := &metricstest.MockMetrics{}
 	defer m.Close()
 
@@ -139,6 +136,7 @@ func TestMeasureBackendRequestHeader(t *testing.T) {
 		`, fooHeader, backend.URL, barHeader, backend.URL)),
 		RoutingOptions: routing.Options{FilterRegistry: builtin.MakeRegistry()},
 		ProxyParams:    proxy.Params{Metrics: m},
+		Resolver:       dnstest.LoopbackResolver(t, "foo.skipper.test", "bar.skipper.test"),
 	}.Create()
 	defer p.Close()
 
@@ -165,8 +163,6 @@ func TestMeasureBackendRequestHeader(t *testing.T) {
 }
 
 func TestMeasureHostMetrics(t *testing.T) {
-	dnstest.LoopbackNames(t, "foo.skipper.test", "bar.skipper.test")
-
 	m := &metricstest.MockMetrics{}
 	defer m.Close()
 
@@ -188,6 +184,7 @@ func TestMeasureHostMetrics(t *testing.T) {
 			},
 		},
 		ProxyParams: proxy.Params{Metrics: m},
+		Resolver:    dnstest.LoopbackResolver(t, "foo.skipper.test", "bar.skipper.test"),
 	}.Create()
 	defer p.Close()
 

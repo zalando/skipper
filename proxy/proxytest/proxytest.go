@@ -23,10 +23,11 @@ type TestProxy struct {
 	Port string
 	Log  *loggingtest.Logger
 
-	dc      *testdataclient.Client
-	routing *routing.Routing
-	proxy   *proxy.Proxy
-	server  *httptest.Server
+	dc       *testdataclient.Client
+	routing  *routing.Routing
+	proxy    *proxy.Proxy
+	server   *httptest.Server
+	resolver *net.Resolver
 }
 
 type TestClient struct {
@@ -53,6 +54,7 @@ type Config struct {
 	Certificates          []tls.Certificate
 	WaitTime              time.Duration // Optional wait time, defaults to 3s if zero
 	CustomHttpHandlerWrap func(http.Handler) http.Handler
+	Resolver              *net.Resolver
 }
 
 func WithParamsAndRoutingOptionsAndWait(fr filters.Registry, proxyParams proxy.Params, o routing.Options, wait time.Duration, routes ...*eskip.Route) *TestProxy {
@@ -135,13 +137,14 @@ func (c Config) CreateUnstarted() *TestProxy {
 	_, port, _ := net.SplitHostPort(tsp.Listener.Addr().String())
 
 	return &TestProxy{
-		URL:     tsp.URL,
-		Port:    port,
-		Log:     tl,
-		dc:      dc,
-		routing: rt,
-		proxy:   pr,
-		server:  tsp,
+		URL:      tsp.URL,
+		Port:     port,
+		Log:      tl,
+		dc:       dc,
+		routing:  rt,
+		proxy:    pr,
+		server:   tsp,
+		resolver: c.Resolver,
 	}
 }
 
@@ -150,6 +153,11 @@ func (p *TestProxy) Start() {
 		p.server.StartTLS()
 	} else {
 		p.server.Start()
+	}
+	if p.resolver != nil {
+		if tr, ok := p.server.Client().Transport.(*http.Transport); ok {
+			tr.DialContext = (&net.Dialer{Resolver: p.resolver}).DialContext
+		}
 	}
 	p.URL = p.server.URL
 }
