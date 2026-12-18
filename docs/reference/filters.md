@@ -35,6 +35,12 @@ Template placeholder is replaced by the value that is looked up in the following
     - `${request.clientIP}` - request remote IP address similar to [ClientIP](predicates.md#clientip) predicate
 * response headers (if starts with `response.header.` prefix, e.g `${response.header.Location}` is replaced by `Location` response header value)
 * filter context path parameters (e.g. `${id}` is replaced by `id` path parameter value)
+* application-provided values through [custom template lookups](development.md#custom-template-lookups)
+
+Custom lookups extend the existing path-parameter fallback. They do not replace
+values returned by built-in lookups, including empty values, or non-empty path
+parameters. The developer documentation explains which built-in lookups can
+reach this fallback.
 
 Missing value interpretation depends on the filter.
 

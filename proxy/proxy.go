@@ -268,6 +268,10 @@ func InitPassiveHealthChecker(o map[string]string) (bool, *PassiveHealthCheck, e
 
 // Params are Proxy initialization options.
 type Params struct {
+	// CustomTemplateLookup extends template path-parameter fallback when the path value is empty.
+	// Built-in lookups keep their existing behavior; see eskip.Template.ApplyContext.
+	CustomTemplateLookup filters.TemplateLookup
+
 	// Routing instance of the proxy that is used to match the
 	// incoming requests to routes.
 	Routing *routing.Routing
@@ -504,6 +508,7 @@ type PriorityRoute interface {
 // Proxy instances implement Skipper proxying functionality. For
 // initializing, see the WithParams the constructor and Params.
 type Proxy struct {
+	customTemplateLookup     filters.TemplateLookup
 	experimentalUpgrade      bool
 	experimentalUpgradeAudit bool
 	accessLogDisabled        bool
@@ -1029,8 +1034,9 @@ func WithParams(p Params) *Proxy {
 		}
 	}
 	return &Proxy{
-		routing:  p.Routing,
-		registry: p.EndpointRegistry,
+		customTemplateLookup: p.CustomTemplateLookup,
+		routing:              p.Routing,
+		registry:             p.EndpointRegistry,
 		fadein: &fadeIn{
 			rnd: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 0)), // #nosec
 		},

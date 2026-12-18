@@ -181,6 +181,10 @@ type Options struct {
 	// Override in tests or on non-standard platforms.
 	ReadMemoryLimit func() (int64, error)
 
+	// CustomTemplateLookup extends template path-parameter fallback when the path value is empty.
+	// Built-in lookups keep their existing behavior; see eskip.Template.ApplyContext.
+	CustomTemplateLookup filters.TemplateLookup
+
 	// List of custom filter specifications.
 	CustomFilters []filters.Spec
 
@@ -2804,6 +2808,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 
 	proxyFlags := proxy.Flags(o.ProxyOptions) | o.ProxyFlags
 	proxyParams := proxy.Params{
+		CustomTemplateLookup:             o.CustomTemplateLookup,
 		Routing:                          routing,
 		Flags:                            proxyFlags,
 		Metrics:                          mtr,
