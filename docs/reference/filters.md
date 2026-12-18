@@ -1169,6 +1169,13 @@ Parameters:
 
 * timeout [(duration string)](https://pkg.go.dev/time#ParseDuration)
 
+Note: `writeTimeout` passes `time.Now().Add(timeout)` to
+`http.ResponseController.SetWriteDeadline`, so `"0s"` expires the write
+deadline immediately. For long-lived streaming or SSE routes, pass a longer
+duration (for example `"1h"`) to extend `-write-timeout-server`, or disable the
+listener-wide timeout with `-write-timeout-server=0` (see
+[Operations](../operation/operation.md#streaming-and-server-sent-events-sse)).
+
 Example:
 
 ```

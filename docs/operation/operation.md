@@ -206,6 +206,8 @@ incoming calls from your clients.
     -write-timeout-server duration
         set WriteTimeout for http server connections (default 1m0s)
 
+See [Streaming and Server-Sent Events (SSE)](#streaming-and-server-sent-events-sse) for keeping long-lived streams open past the default timeout.
+
 This will set IdleTimeout in
 [http.Server](https://golang.org/pkg/net/http/#Server) handling
 incoming calls from your clients. If you have another loadbalancer
@@ -263,6 +265,31 @@ Additional server TLS options:
 - `-tls-min-version string`: minimum TLS version (`1.0`, `1.1`, `1.2`, or `1.3`; default `1.2`)
 - `-kubernetes-enable-tls`: enables selecting TLS certificates configured on Kubernetes resources via SNI
 - `-enable-letsencrypt`: automates certificate issuance and SNI lookup via Let's Encrypt; see [Letsencrypt - autocert](#letsencrypt-autocert)
+
+#### Streaming and Server-Sent Events (SSE)
+
+Skipper flushes response chunks as they arrive from the backend, so SSE and
+other long-lived streaming responses work without response buffering. However,
+`-write-timeout-server` (`1m0s` by default) caps the total duration for writing
+the response, which will terminate active SSE streams with
+`error while copying the response stream: ... i/o timeout` once the deadline
+is reached.
+
+To keep SSE connections open longer than `1m0s`, use one of these options:
+
+- **Per route:** Add the [writeTimeout](../reference/filters.md#writetimeout)
+  filter with a duration covering your expected stream lifetime (for example
+  `writeTimeout("1h")`). Because `writeTimeout` passes `time.Now().Add(d)` to
+  `http.ResponseController.SetWriteDeadline`, `writeTimeout("0s")` sets an
+  immediate deadline rather than disabling it.
+- **Globally:** Set `-write-timeout-server=0` to disable `http.Server.WriteTimeout`
+  across all listeners, and apply `writeTimeout(...)` on non-streaming routes if
+  needed.
+
+When deploying behind a front load balancer (such as AWS ALB), configure backend
+SSE heartbeats (periodic SSE comment frames or events) and load balancer idle
+timeouts accordingly so idle connections are not dropped between events, and keep
+`-idle-timeout-server` higher than the front load balancer's idle timeout.
 
 ### TCP LIFO
 
