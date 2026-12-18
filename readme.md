@@ -216,7 +216,7 @@ and detailed information on these topics:
 - [Authentication and Authorization](https://opensource.zalando.com/skipper/reference/filters/#authentication-and-authorization)
 - [Load Shedders](https://opensource.zalando.com/skipper/reference/filters/#load-shedding)
 - [Rate Limiters](https://pkg.go.dev/github.com/zalando/skipper/filters/ratelimit)
-- [Opentracing tracers](https://pkg.go.dev/github.com/zalando/skipper/tracing/tracers) or extend [create your own](https://opensource.zalando.com/skipper/reference/plugins/#opentracing-plugins)
+- [OpenTelemetry tracing](https://pkg.go.dev/github.com/zalando/skipper/otel)
 
 #### 1 Minute Skipper introduction
 
@@ -280,12 +280,7 @@ See https://github.com/zalando/skipper/blob/master/packaging/readme.md
 
 In case you want to implement and link your own modules into your
 skipper, there is https://github.com/skipper-plugins organization to
-enable you to do so. In order to explain you the build process with
-custom Go modules there is
-https://github.com/skipper-plugins/skipper-tracing-build, that was
-used to build skipper's [opentracing package](https://github.com/skipper-plugins/opentracing).
-We moved the opentracing plugin source into the `tracing` package, so
-there is no need to use plugins for this case.
+enable you to do so.
 
 Because Go plugins are not very well supported by Go itself we do not
 recommend to use plugins, but you can extend skipper and

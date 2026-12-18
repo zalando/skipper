@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/secrets"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const (
@@ -25,10 +26,10 @@ const (
 // TokenExchangeOptions holds static, operator-supplied configuration for the
 // tokenExchange filter spec.
 type TokenExchangeOptions struct {
-	Timeout                     time.Duration
-	MaxIdleConns                int
-	Tracer                      opentracing.Tracer
-	OpenTracingClientTraceByTag bool
+	Timeout                 time.Duration
+	MaxIdleConns            int
+	Tracer                  trace.Tracer
+	TracingClientTraceByTag bool
 	// SecretsReader is used to read the client secret at request time from
 	// the file registered as ClientSecretFile. Supports hot-reload via
 	// secrets.SecretPaths.
@@ -120,15 +121,15 @@ func (s *tokenExchangeSpec) CreateFilter(args []any) (filters.Filter, error) {
 		}
 		tracer := s.options.Tracer
 		if tracer == nil {
-			tracer = opentracing.NoopTracer{}
+			tracer = noop.NewTracerProvider().Tracer("")
 		}
 		cli = net.NewClient(net.Options{
-			Timeout:                 s.options.Timeout,
-			MaxIdleConnsPerHost:     maxIdle,
-			Tracer:                  tracer,
-			OpentracingComponentTag: "skipper",
-			OpentracingSpanName:     tokenExchangeSpanName,
-			OpentracingEventsByTag:  s.options.OpenTracingClientTraceByTag,
+			Timeout:             s.options.Timeout,
+			MaxIdleConnsPerHost: maxIdle,
+			Tracer:              tracer,
+			TracingComponentTag: "skipper",
+			TracingSpanName:     tokenExchangeSpanName,
+			TracingEventsByTag:  s.options.TracingClientTraceByTag,
 		})
 		tokenExchangeClients[s.tokenURL] = cli
 	}

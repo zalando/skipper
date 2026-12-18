@@ -15,8 +15,8 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
-	"github.com/zalando/skipper/tracing/tracingtest"
 
 	"github.com/zalando/skipper/filters/openpolicyagent"
 )
@@ -149,7 +149,7 @@ func TestSkipperOPABypassPoC(t *testing.T) {
 			}
 
 			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-				openpolicyagent.WithTracer(tracingtest.NewTracer()),
+				openpolicyagent.WithTracer(oteltest.NewTracer()),
 				openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...),
 			)
 			if err != nil {

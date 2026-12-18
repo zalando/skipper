@@ -9,13 +9,12 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics"
 	hostPred "github.com/zalando/skipper/predicates/host"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
+	"go.opentelemetry.io/otel/trace"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -48,10 +47,10 @@ type context struct {
 	startServe           time.Time
 	clientTraceTime      time.Time
 	metrics              *filterMetrics
-	tracer               opentracing.Tracer
-	initialSpan          opentracing.Span
-	proxySpan            opentracing.Span
-	parentSpan           opentracing.Span
+	tracer               trace.Tracer
+	initialSpan          trace.Span
+	proxySpan            trace.Span
+	parentSpan           trace.Span
 	proxy                *Proxy
 	routeLookup          *routing.RouteLookup
 	cancelBackendContext stdlibcontext.CancelFunc
@@ -237,8 +236,8 @@ func (c *context) OriginalResponse() *http.Response    { return c.originalRespon
 func (c *context) OutgoingHost() string                { return c.outgoingHost }
 func (c *context) SetOutgoingHost(h string)            { c.outgoingHost = h }
 func (c *context) Metrics() filters.Metrics            { return c.metrics }
-func (c *context) Tracer() opentracing.Tracer          { return c.tracer }
-func (c *context) ParentSpan() opentracing.Span        { return c.parentSpan }
+func (c *context) Tracer() trace.Tracer                { return c.tracer }
+func (c *context) ParentSpan() trace.Span              { return c.parentSpan }
 
 func (c *context) LookupTemplate(key string) string {
 	if c.proxy.customTemplateLookup == nil {
@@ -249,7 +248,7 @@ func (c *context) LookupTemplate(key string) string {
 
 func (c *context) Logger() filters.FilterContextLogger {
 	if c.logger == nil {
-		traceID := tracing.GetTraceID(c.initialSpan)
+		traceID := getTraceID(c.initialSpan)
 		if traceID != "" && c.application != "" {
 			c.logger = log.WithFields(log.Fields{"application": c.application, "trace_id": traceID})
 		} else if traceID != "" {
@@ -325,6 +324,7 @@ func (c *context) Split() (filters.FilterContext, error) {
 		return nil, errors.New("context: cannot split the context that contains an upgrade request")
 	}
 	cc := c.clone()
+	cc.proxySpan = nil
 	cc.stateBag = map[string]any{}
 	cc.responseWriter = noopFlushedResponseWriter{}
 	cc.metrics = &filterMetrics{
@@ -339,8 +339,8 @@ func (c *context) Split() (filters.FilterContext, error) {
 		c.Logger().Errorf("context: failed to clone request: %v", err)
 		return nil, err
 	}
-	serverSpan := opentracing.SpanFromContext(originalRequest.Context())
-	cr = cr.WithContext(opentracing.ContextWithSpan(cr.Context(), serverSpan))
+	serverSpan := trace.SpanFromContext(originalRequest.Context())
+	cr = cr.WithContext(trace.ContextWithSpan(cr.Context(), serverSpan))
 	cr = cr.WithContext(routing.NewContext(cr.Context()))
 	originalRequest.Body = body
 	cc.request = cr
@@ -356,24 +356,46 @@ func (c *context) LoopbackWithResponse() {
 }
 
 func (c *context) loopbackInternal(discardResponse bool) {
-	loopSpan := c.tracer.StartSpan(c.proxy.tracing.initialOperationName, opentracing.ChildOf(c.parentSpan.Context()))
-	defer loopSpan.Finish()
-	err := c.proxy.do(c, loopSpan)
-	if discardResponse && c.response != nil && c.response.Body != nil {
-		if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
-			c.Logger().Errorf("context: error while discarding remainder response body: %v.", err)
-		}
-		err := c.response.Body.Close()
-		if err != nil {
-			c.Logger().Errorf("context: error during closing the response body: %v", err)
-		}
-
-		// span tag `shadow: true` should only be set if the response is discarded
-		c.proxy.tracing.setTag(c.proxySpan, "shadow", "true")
-	}
-
 	if c.proxySpan != nil {
-		c.proxySpan.Finish()
+		c.proxySpan.End()
+		c.proxySpan = nil
+	}
+	origCtx := c.request.Context()
+	parentCtx := origCtx
+	if c.parentSpan != nil {
+		parentCtx = trace.ContextWithSpan(parentCtx, c.parentSpan)
+	}
+	loopCtx, loopSpan := c.tracer.Start(
+		parentCtx,
+		c.proxy.tracing.initialOperationName,
+		trace.WithSpanKind(trace.SpanKindServer),
+	)
+	defer loopSpan.End()
+	c.request = c.request.WithContext(loopCtx)
+	if !discardResponse {
+		defer func() {
+			c.request = c.request.WithContext(origCtx)
+		}()
+	}
+	err := c.proxy.do(c, loopSpan)
+	if discardResponse {
+		if c.response != nil && c.response.Body != nil {
+			if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
+				c.Logger().Errorf("context: error while discarding remainder response body: %v.", err)
+			}
+			err := c.response.Body.Close()
+			if err != nil {
+				c.Logger().Errorf("context: error during closing the response body: %v", err)
+			}
+
+			// span tag `shadow: true` should only be set if the response is discarded
+			c.proxy.tracing.setTag(c.proxySpan, "shadow", "true")
+		}
+
+		if c.proxySpan != nil {
+			c.proxySpan.End()
+			c.proxySpan = nil
+		}
 	}
 
 	perr, ok := err.(*proxyError)

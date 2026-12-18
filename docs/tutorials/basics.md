@@ -26,12 +26,8 @@ for the route, a `<loopback>`, meaning that the requests will be
 matched against the routing table again after filters have modified
 them, or a `<dynamic>`, meaning that the target backend must be set in a filter.
 
-[Opentracing API](http://opentracing.io/) is supported via
-`tracers` and you can find all of them in `./tracing/tracers/`. For
-example [Jaeger](https://github.com/jaegertracing/jaeger) is supported.
-
 Skipper has a rich set of metrics that are exposed as json, but can
-also be exported in [Prometheus](https://prometheus.io) format.
+also be exported in [Prometheus](https://prometheus.io) and [OpenTelemetry](https://opentelemetry.io/) format.
 
 ![Skipper's architecture ](../img/architecture.svg)
 
@@ -156,7 +152,7 @@ is basically a middleware for the `proxy` providing access logs and
 both implement the plain Go [http.Handler interface](https://golang.org/pkg/net/http/#Handler).
 
 For each incoming `http.Request` the `proxy` will create a request
-context and enhance it with an [Opentracing API](http://opentracing.io/) Span.
+context and enhance it with an [OpenTelemetry](https://opentelemetry.io/) Span.
 It will check proxy global ratelimits first and after that lookup the
 route in the routing table. After that skipper will apply all request
 filters, that can modify the `http.Request`. It will then check the

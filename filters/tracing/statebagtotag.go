@@ -3,7 +3,8 @@ package tracing
 import (
 	"fmt"
 
-	"github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/filters"
 )
@@ -59,15 +60,15 @@ func (f *stateBagToTagFilter) Request(ctx filters.FilterContext) {
 		return
 	}
 
-	span := opentracing.SpanFromContext(ctx.Request().Context())
-	if span == nil {
+	span := trace.SpanFromContext(ctx.Request().Context())
+	if !span.SpanContext().IsValid() {
 		return
 	}
 
-	if _, ok := value.(string); ok {
-		span.SetTag(f.tagName, value)
+	if s, ok := value.(string); ok {
+		span.SetAttributes(attribute.String(f.tagName, s))
 	} else {
-		span.SetTag(f.tagName, fmt.Sprint(value))
+		span.SetAttributes(attribute.String(f.tagName, fmt.Sprint(value)))
 	}
 }
 

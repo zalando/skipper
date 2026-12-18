@@ -12,11 +12,12 @@ import (
 	"sync"
 	"time"
 
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
 )
 
 type responseWriterInterceptor struct {
@@ -66,7 +67,7 @@ type eskipBytes struct {
 	zdata              []byte
 	zoneDataCompressed map[string][]byte
 
-	tracer  ot.Tracer
+	tracer  trace.Tracer
 	metrics metrics.Metrics
 	now     func() time.Time
 }
@@ -192,8 +193,8 @@ func decompress(data []byte) ([]byte, error) {
 }
 
 func (e *eskipBytes) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
-	span := tracing.CreateSpan("serve_routes", r.Context(), e.tracer)
-	defer span.Finish()
+	_, span := e.tracer.Start(r.Context(), "serve_routes")
+	defer span.End()
 	start := time.Now()
 	defer e.metrics.MeasureBackend("routersv", start)
 
@@ -203,8 +204,10 @@ func (e *eskipBytes) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	defer func() {
-		span.SetTag("status", w.statusCode)
-		span.SetTag("bytes", w.bytesWritten)
+		span.SetAttributes(
+			attribute.Int("status", w.statusCode),
+			attribute.Int("bytes", w.bytesWritten),
+		)
 
 		e.metrics.IncCounter(strconv.Itoa(w.statusCode))
 	}()

@@ -3,7 +3,7 @@
 package skipper
 
 import (
-	ot "github.com/opentracing/opentracing-go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/openpolicyagent"
@@ -13,7 +13,7 @@ import (
 	"github.com/zalando/skipper/routing"
 )
 
-func newOpenPolicyAgent(o *Options, tracer ot.Tracer, mtr metrics.Metrics) (*openPolicyAgent, error) {
+func newOpenPolicyAgent(o *Options, tracer trace.Tracer, mtr metrics.Metrics) (*openPolicyAgent, error) {
 	if !o.EnableOpenPolicyAgent {
 		return &openPolicyAgent{close: func() {}}, nil
 	}

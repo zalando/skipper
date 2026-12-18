@@ -21,12 +21,12 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/opentracing/opentracing-go"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/zalando/skipper/filters"
 	snet "github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/secrets"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
 )
 
@@ -96,7 +96,7 @@ type OidcOptions struct {
 	CookieRemoveSubdomains *int
 	CookieValidity         time.Duration
 	Timeout                time.Duration
-	Tracer                 opentracing.Tracer
+	Tracer                 trace.Tracer
 	OidcClientId           string
 	OidcClientSecret       string
 	SecretsReader          secrets.SecretsReader
@@ -117,9 +117,9 @@ type OidcOptions struct {
 	// A nil cache disables caching.
 	OpenIDConfigCache *OpenIDConfigCache
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 }
 
 const (
@@ -276,10 +276,10 @@ func (s *tokenOidcSpec) newProvider(ctx context.Context, issuerURL string) (*oid
 	}
 
 	cfg, err := s.options.OpenIDConfigCache.get(issuerURL, TokenintrospectionOptions{
-		Timeout:                     s.options.DiscoveryTimeout,
-		MaxIdleConns:                s.options.MaxIdleConns,
-		Tracer:                      s.options.Tracer,
-		OpenTracingClientTraceByTag: s.options.OpenTracingClientTraceByTag,
+		Timeout:                 s.options.DiscoveryTimeout,
+		MaxIdleConns:            s.options.MaxIdleConns,
+		Tracer:                  s.options.Tracer,
+		TracingClientTraceByTag: s.options.TracingClientTraceByTag,
 	})
 	if err != nil {
 		return nil, err
@@ -1300,13 +1300,13 @@ func (f *tokenOidcFilter) handleDistributedClaimsAzure(url *url.URL, oauth2Token
 
 func (f *tokenOidcFilter) initClient() *snet.Client {
 	newCli := snet.NewClient(snet.Options{
-		ResponseHeaderTimeout:   f.oidcOptions.Timeout,
-		TLSHandshakeTimeout:     f.oidcOptions.Timeout,
-		MaxIdleConnsPerHost:     f.oidcOptions.MaxIdleConns,
-		Tracer:                  f.oidcOptions.Tracer,
-		OpentracingComponentTag: "skipper",
-		OpentracingSpanName:     "distributedClaims",
-		OpentracingEventsByTag:  f.oidcOptions.OpenTracingClientTraceByTag,
+		ResponseHeaderTimeout: f.oidcOptions.Timeout,
+		TLSHandshakeTimeout:   f.oidcOptions.Timeout,
+		MaxIdleConnsPerHost:   f.oidcOptions.MaxIdleConns,
+		Tracer:                f.oidcOptions.Tracer,
+		TracingComponentTag:   "skipper",
+		TracingSpanName:       "distributedClaims",
+		TracingEventsByTag:    f.oidcOptions.TracingClientTraceByTag,
 	})
 	return newCli
 }

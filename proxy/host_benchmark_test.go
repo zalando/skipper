@@ -21,8 +21,7 @@ import (
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
 	"github.com/zalando/skipper/scheduler"
-	otbridge "go.opentelemetry.io/otel/bridge/opentracing"
-	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
@@ -88,13 +87,15 @@ func BenchmarkProxyKubernetesHosts(b *testing.B) {
 				<-rt.FirstLoad()
 				tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
 				b.Cleanup(func() { tp.Shutdown(stdlibcontext.Background()) })
-				tracer := otbridge.NewBridgeTracer()
-				tracer.SetOpenTelemetryTracer(tp.Tracer("skipper"))
-				tracer.SetTextMapPropagator(propagation.TraceContext{})
+				tracer := otel.Tracer("skipper")
+
 				params := proxy.Params{
-					Routing: rt, Metrics: m, EndpointRegistry: er,
-					OpenTracing:              &proxy.OpenTracingParams{Tracer: tracer},
-					EnablePassiveHealthCheck: true, PassiveHealthCheck: &proxy.PassiveHealthCheck{MaxUnhealthyEndpointsRatio: .5},
+					Routing:                  rt,
+					Metrics:                  m,
+					EndpointRegistry:         er,
+					Tracing:                  &proxy.TracingParams{Tracer: tracer},
+					EnablePassiveHealthCheck: true,
+					PassiveHealthCheck:       &proxy.PassiveHealthCheck{MaxUnhealthyEndpointsRatio: .5},
 				}
 				if backend == "canned" {
 					params.CustomHttpRoundTripperWrap = func(http.RoundTripper) http.RoundTripper { return hostBenchmarkBackend{} }

@@ -32,7 +32,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/plugins/discovery"
 	opasdktest "github.com/open-policy-agent/opa/v1/sdk/test"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
-	"github.com/opentracing/opentracing-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/skipper/filters"
@@ -40,8 +39,9 @@ import (
 	"github.com/zalando/skipper/filters/openpolicyagent/internal/envoy"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/metrics/metricstest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing/tracingtest"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -848,16 +848,20 @@ func TestTracing(t *testing.T) {
 	inst, err := registry.GetOrStartInstance("test")
 	assert.NoError(t, err)
 
-	tracer := tracingtest.NewTracer()
-	parent := tracer.StartSpan("start_span")
-	ctx := opentracing.ContextWithSpan(context.Background(), parent)
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
+	ctx, parent := tracer.Start(context.Background(), "start_span")
 	span, _ := inst.StartSpanFromContext(ctx)
-	span.Finish()
-	parent.Finish()
+	span.End()
+	parent.End()
 
 	recspan := tracer.FindSpan("open-policy-agent")
 	require.NotNil(t, recspan, "No span was created for open policy agent")
-	assert.Equal(t, map[string]any{"opa.bundle_name": "test", "opa.label.id": inst.manager.Labels()["id"], "opa.label.version": inst.manager.Labels()["version"]}, recspan.Tags())
+	gotTags := make(map[string]any, len(recspan.Attributes))
+	for _, a := range recspan.Attributes {
+		gotTags[string(a.Key)] = a.Value.AsInterface()
+	}
+	assert.Equal(t, map[string]any{"opa.bundle_name": "test", "opa.label.id": inst.manager.Labels()["id"], "opa.label.version": inst.manager.Labels()["version"]}, gotTags)
 }
 
 func TestHttpSendTracing(t *testing.T) {
@@ -915,7 +919,8 @@ func TestHttpSendTracing(t *testing.T) {
 		}
 	}`, opaControlPlane.URL())
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	registry, err := NewOpenPolicyAgentRegistry(
 		WithReuseDuration(1*time.Second),
@@ -928,8 +933,7 @@ func TestHttpSendTracing(t *testing.T) {
 	inst, err := registry.GetOrStartInstance("http_send_test")
 	assert.NoError(t, err)
 
-	span := tracer.StartSpan("open-policy-agent")
-	ctx := opentracing.ContextWithSpan(context.Background(), span)
+	ctx, span := tracer.Start(context.Background(), "open-policy-agent")
 
 	result, err := inst.Eval(ctx, &authv3.CheckRequest{
 		Attributes: &authv3.AttributeContext{},
@@ -941,20 +945,25 @@ func TestHttpSendTracing(t *testing.T) {
 	assert.True(t, serverCalled, "External server should have been called by http.send")
 	assert.True(t, allowed, "Request should be allowed when external server returns authorized=true")
 
-	span.Finish()
+	span.End()
 
 	// Verify tracing span was created for the http.send call
-	var httpSpan *tracingtest.MockSpan
+	var httpSpan *tracetest.SpanStub
 	for _, s := range tracer.FinishedSpans() {
-		if s.OperationName == "open-policy-agent.http" && s.Tag("http.url") == externalServer.URL {
-			httpSpan = s
+		u, _ := oteltest.Attribute(&s, "http.url")
+		if s.Name == "open-policy-agent.http" && u.AsString() == externalServer.URL {
+			sCopy := s
+			httpSpan = &sCopy
 			break
 		}
 	}
 	require.NotNil(t, httpSpan, "No span was created for http.send call to external server")
-	assert.Equal(t, "GET", httpSpan.Tag("http.method"))
-	assert.Equal(t, externalServer.URL, httpSpan.Tag("http.url"))
-	assert.Equal(t, 403, httpSpan.Tag("http.status_code"))
+	method, _ := oteltest.Attribute(httpSpan, "http.method")
+	httpURL, _ := oteltest.Attribute(httpSpan, "http.url")
+	statusCode, _ := oteltest.Attribute(httpSpan, "http.status_code")
+	assert.Equal(t, "GET", method.AsString())
+	assert.Equal(t, externalServer.URL, httpURL.AsString())
+	assert.Equal(t, int64(403), statusCode.AsInt64())
 }
 
 func TestHttpSendTracingDenied(t *testing.T) {
@@ -1009,7 +1018,8 @@ func TestHttpSendTracingDenied(t *testing.T) {
 		}
 	}`, opaControlPlane.URL())
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
 
 	registry, err := NewOpenPolicyAgentRegistry(
 		WithReuseDuration(1*time.Second),
@@ -1022,8 +1032,7 @@ func TestHttpSendTracingDenied(t *testing.T) {
 	inst, err := registry.GetOrStartInstance("http_send_denied_test")
 	assert.NoError(t, err)
 
-	span := tracer.StartSpan("open-policy-agent")
-	ctx := opentracing.ContextWithSpan(context.Background(), span)
+	ctx, span := tracer.Start(context.Background(), "open-policy-agent")
 
 	result, err := inst.Eval(ctx, &authv3.CheckRequest{
 		Attributes: &authv3.AttributeContext{},
@@ -1034,20 +1043,25 @@ func TestHttpSendTracingDenied(t *testing.T) {
 	assert.NoError(t, err)
 	assert.False(t, allowed, "Request should be denied when external server returns authorized=false")
 
-	span.Finish()
+	span.End()
 
 	// Verify tracing span was created for the http.send call
-	var httpSpan *tracingtest.MockSpan
+	var httpSpan *tracetest.SpanStub
 	for _, s := range tracer.FinishedSpans() {
-		if s.OperationName == "open-policy-agent.http" && s.Tag("http.url") == externalServer.URL {
-			httpSpan = s
+		u, _ := oteltest.Attribute(&s, "http.url")
+		if s.Name == "open-policy-agent.http" && u.AsString() == externalServer.URL {
+			sCopy := s
+			httpSpan = &sCopy
 			break
 		}
 	}
 	require.NotNil(t, httpSpan, "No span was created for http.send call to external server")
-	assert.Equal(t, "GET", httpSpan.Tag("http.method"))
-	assert.Equal(t, externalServer.URL, httpSpan.Tag("http.url"))
-	assert.Equal(t, 200, httpSpan.Tag("http.status_code"))
+	method, _ := oteltest.Attribute(httpSpan, "http.method")
+	httpURL, _ := oteltest.Attribute(httpSpan, "http.url")
+	statusCode, _ := oteltest.Attribute(httpSpan, "http.status_code")
+	assert.Equal(t, "GET", method.AsString())
+	assert.Equal(t, externalServer.URL, httpURL.AsString())
+	assert.Equal(t, int64(200), statusCode.AsInt64())
 }
 
 func TestEval(t *testing.T) {
@@ -1084,9 +1098,9 @@ func TestEval(t *testing.T) {
 			inst, err := registry.GetOrStartInstance("test")
 			assert.NoError(t, err)
 
-			tracer := tracingtest.NewTracer()
-			span := tracer.StartSpan("open-policy-agent")
-			ctx := opentracing.ContextWithSpan(context.Background(), span)
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(context.Background())
+			ctx, span := tracer.Start(context.Background(), "open-policy-agent")
 
 			result, err := inst.Eval(ctx, &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
@@ -1101,10 +1115,11 @@ func TestEval(t *testing.T) {
 			assert.NoError(t, err)
 			assert.False(t, allowed)
 
-			span.Finish()
+			span.End()
 			testspan := tracer.FindSpan("open-policy-agent")
 			require.NotNil(t, testspan)
-			assert.Equal(t, result.DecisionID, testspan.Tag("opa.decision_id"))
+			decisionID, _ := oteltest.Attribute(testspan, "opa.decision_id")
+			assert.Equal(t, result.DecisionID, decisionID.AsString())
 		})
 }
 
@@ -1117,8 +1132,9 @@ func TestResponses(t *testing.T) {
 	inst, err := registry.GetOrStartInstance("test")
 	assert.NoError(t, err)
 
-	tracer := tracingtest.NewTracer()
-	span := tracer.StartSpan("open-policy-agent")
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(context.Background())
+	_, span := tracer.Start(context.Background(), "open-policy-agent")
 	metrics := &metricstest.MockMetrics{}
 
 	fc := &filtertest.Context{FMetrics: metrics}
@@ -1129,10 +1145,11 @@ func TestResponses(t *testing.T) {
 	metrics.WithCounters(func(counters map[string]int64) {
 		assert.Equal(t, int64(1), counters["decision.err.test"])
 	})
-	span.Finish()
+	span.End()
 	testspan := tracer.FindSpan("open-policy-agent")
 	require.NotNil(t, testspan, "span not found")
-	assert.Equal(t, true, testspan.Tag("error"))
+	errVal, ok := oteltest.Attribute(testspan, "error")
+	assert.True(t, ok && errVal.AsBool())
 
 	fc = &filtertest.Context{FMetrics: metrics}
 	inst.ServeInvalidDecisionError(fc, span, nil, fmt.Errorf("something happened"))
@@ -1576,28 +1593,28 @@ func TestPrintTracing(t *testing.T) {
 			inst, err := registry.GetOrStartInstance("test")
 			require.NoError(t, err)
 
-			tracer := tracingtest.NewTracer()
-			parentSpan := tracer.StartSpan("parent")
-			ctx := opentracing.ContextWithSpan(context.Background(), parentSpan)
+			tracer := oteltest.NewTracer()
+			defer tracer.Shutdown(context.Background())
+			ctx, parentSpan := tracer.Start(context.Background(), "parent")
 
 			_, err = inst.Eval(ctx, &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{},
 			})
 			require.NoError(t, err)
 
-			parentSpan.Finish()
+			parentSpan.End()
 
 			recspan := tracer.FindSpan("parent")
 			require.NotNil(t, recspan, "expected parent span")
 
 			var printLogs []string
-			for _, lr := range recspan.Logs() {
-				fields := make(map[string]string)
-				for _, f := range lr.Fields {
-					fields[f.Key] = f.ValueString
-				}
-				if fields["event"] == "print" {
-					printLogs = append(printLogs, fields["message"])
+			for _, ev := range recspan.Events {
+				if ev.Name == "print" {
+					for _, a := range ev.Attributes {
+						if string(a.Key) == "message" {
+							printLogs = append(printLogs, a.Value.AsString())
+						}
+					}
 				}
 			}
 

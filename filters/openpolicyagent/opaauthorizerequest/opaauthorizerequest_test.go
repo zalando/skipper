@@ -21,8 +21,8 @@ import (
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/filters/filtertest"
 	nethttptest "github.com/zalando/skipper/net/httptest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
-	"github.com/zalando/skipper/tracing/tracingtest"
 
 	"github.com/zalando/skipper/filters/openpolicyagent"
 )
@@ -566,7 +566,7 @@ func TestAuthorizeRequestFilter(t *testing.T) {
 				openpolicyagent.WithEnvoyMetadataBytes(envoyMetaDataConfig),
 			)
 
-			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(tracingtest.NewTracer()), openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...))
+			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(oteltest.NewTracer()), openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...))
 			assert.NoError(t, err)
 
 			ftSpec := NewOpaAuthorizeRequestSpec(opaFactory)
@@ -793,7 +793,7 @@ func TestAuthorizeRequestFilterWithS3DecisionLogPlugin(t *testing.T) {
 				openpolicyagent.WithConfigTemplate(config),
 				openpolicyagent.WithEnvoyMetadataBytes(envoyMetaDataConfig),
 			)
-			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(tracingtest.NewTracer()),
+			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(oteltest.NewTracer()),
 				openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...))
 			assert.NoError(t, err)
 
@@ -914,7 +914,7 @@ func TestAuthorizeRequestFilterWithS3DecisionLogPlugin_SlowS3BlocksClientRespons
 
 	fr := make(filters.Registry)
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithAsyncDecisionLogging(true),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(
 			openpolicyagent.WithConfigTemplate(config),
@@ -1030,7 +1030,7 @@ func TestFullDecisionLogBufferBlocksClientResponse(t *testing.T) {
 
 	fr := make(filters.Registry)
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithAsyncDecisionLogging(true),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(
 			openpolicyagent.WithConfigTemplate(config),
@@ -1209,7 +1209,7 @@ func TestAuthorizeRequestInputContract(t *testing.T) {
 				openpolicyagent.WithConfigTemplate(config),
 				openpolicyagent.WithEnvoyMetadataBytes(envoyMetaDataConfig))
 
-			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(tracingtest.NewTracer()),
+			opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(openpolicyagent.WithTracer(oteltest.NewTracer()),
 				openpolicyagent.WithOpenPolicyAgentInstanceConfig(opts...))
 			assert.NoError(t, err)
 
@@ -1360,7 +1360,7 @@ func TestDecisionLogDroppedOnBundleReload(t *testing.T) {
 
 	fr := make(filters.Registry)
 	opaFactory, err := openpolicyagent.NewOpenPolicyAgentRegistry(
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithAsyncDecisionLogging(true),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(
 			openpolicyagent.WithConfigTemplate(config),

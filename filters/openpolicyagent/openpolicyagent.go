@@ -44,18 +44,19 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 	iCache "github.com/open-policy-agent/opa/v1/topdown/cache"
 	opatracing "github.com/open-policy-agent/opa/v1/tracing"
-	"github.com/opentracing/opentracing-go"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/zalando/skipper/filters/openpolicyagent/defaults"
-	"github.com/zalando/skipper/filters/openpolicyagent/internal"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/semaphore"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/flowid"
+	"github.com/zalando/skipper/filters/openpolicyagent/defaults"
+	"github.com/zalando/skipper/filters/openpolicyagent/internal"
 	"github.com/zalando/skipper/filters/openpolicyagent/internal/envoy"
 	"github.com/zalando/skipper/routing"
-	"github.com/zalando/skipper/tracing"
 )
 
 const (
@@ -118,7 +119,7 @@ type OpenPolicyAgentRegistry struct {
 	maxRequestBodyBytes     int64
 	bodyReadBufferSize      int64
 
-	tracer               opentracing.Tracer
+	tracer               trace.Tracer
 	prometheusRegisterer prometheus.Registerer
 
 	enableCustomControlLoop bool
@@ -200,7 +201,7 @@ func WithOpenPolicyAgentInstanceConfig(opts ...func(*OpenPolicyAgentInstanceConf
 	}
 }
 
-func WithTracer(tracer opentracing.Tracer) func(*OpenPolicyAgentRegistry) error {
+func WithTracer(tracer trace.Tracer) func(*OpenPolicyAgentRegistry) error {
 	return func(cfg *OpenPolicyAgentRegistry) error {
 		cfg.tracer = tracer
 		return nil
@@ -704,7 +705,7 @@ func (config *OpenPolicyAgentInstanceConfig) interpolateConfigTemplate(bundleNam
 	return buf.Bytes(), nil
 }
 
-func buildTracingOptions(tracer opentracing.Tracer, bundleName string, manager *plugins.Manager) opatracing.Options {
+func buildTracingOptions(tracer trace.Tracer, bundleName string, manager *plugins.Manager) opatracing.Options {
 	return opatracing.NewOptions(WithTracingOptTracer(tracer), WithTracingOptBundleName(bundleName), WithTracingOptManager(manager))
 }
 
@@ -1111,8 +1112,8 @@ func (opa *OpenPolicyAgentInstance) runDecisionLogger() {
 func (opa *OpenPolicyAgentInstance) processDecisionLogTask(task decisionLogTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), opa.decisionLogTaskTimeout)
 	defer cancel()
-	if span := opentracing.SpanFromContext(task.ctx); span != nil {
-		ctx = opentracing.ContextWithSpan(ctx, span)
+	if span := trace.SpanFromContext(task.ctx); span.SpanContext().IsValid() {
+		ctx = trace.ContextWithSpan(ctx, span)
 	}
 	if err := opa.doLogDecision(ctx, task.input, task.result, task.err); err != nil {
 		opa.Logger().WithFields(map[string]any{"err": err}).Error("Unable to log decision to control plane.")
@@ -1181,43 +1182,36 @@ func (opa *OpenPolicyAgentInstance) EnvoyPluginConfig() envoy.PluginConfig {
 	return defaultConfig
 }
 
-func setSpanTags(span opentracing.Span, bundleName string, manager *plugins.Manager) {
+func setSpanTags(span trace.Span, bundleName string, manager *plugins.Manager) {
 	if bundleName != "" {
-		span.SetTag("opa.bundle_name", bundleName)
+		span.SetAttributes(attribute.String("opa.bundle_name", bundleName))
 	}
 
 	if manager != nil {
 		for label, value := range manager.Labels() {
-			span.SetTag("opa.label."+label, value)
+			span.SetAttributes(attribute.String("opa.label."+label, value))
 		}
 	}
 }
 
-func (opa *OpenPolicyAgentInstance) startSpanFromContextWithTracer(tr opentracing.Tracer, parent opentracing.Span, ctx context.Context) (opentracing.Span, context.Context) {
-
-	var span opentracing.Span
-	if parent != nil {
-		span = tr.StartSpan(spanNameEval, opentracing.ChildOf(parent.Context()))
-	} else {
-		span = tracing.CreateSpan(spanNameEval, ctx, tr)
-	}
-
+func (opa *OpenPolicyAgentInstance) startSpanFromContextWithTracer(tr trace.Tracer, ctx context.Context) (trace.Span, context.Context) {
+	ctx, span := tr.Start(ctx, spanNameEval)
 	setSpanTags(span, opa.bundleName, opa.manager)
-
-	return span, opentracing.ContextWithSpan(ctx, span)
+	return span, ctx
 }
 
-func (opa *OpenPolicyAgentInstance) StartSpanFromFilterContext(fc filters.FilterContext) (opentracing.Span, context.Context) {
+func (opa *OpenPolicyAgentInstance) StartSpanFromFilterContext(fc filters.FilterContext) (trace.Span, context.Context) {
 	return opa.StartSpanFromContext(fc.Request().Context())
 }
 
-func (opa *OpenPolicyAgentInstance) StartSpanFromContext(ctx context.Context) (opentracing.Span, context.Context) {
-	span := opentracing.SpanFromContext(ctx)
-	if span != nil {
-		return opa.startSpanFromContextWithTracer(span.Tracer(), span, ctx)
+func (opa *OpenPolicyAgentInstance) StartSpanFromContext(ctx context.Context) (trace.Span, context.Context) {
+	if opa.registry != nil && opa.registry.tracer != nil {
+		return opa.startSpanFromContextWithTracer(opa.registry.tracer, ctx)
 	}
-
-	return opa.startSpanFromContextWithTracer(opentracing.GlobalTracer(), nil, ctx)
+	if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
+		return opa.startSpanFromContextWithTracer(span.TracerProvider().Tracer(spanNameEval), ctx)
+	}
+	return opa.startSpanFromContextWithTracer(otel.Tracer(spanNameEval), ctx)
 }
 
 func (opa *OpenPolicyAgentInstance) MetricsKey(key string) string {

@@ -10,6 +10,8 @@ import (
 	"runtime/pprof"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/zalando/skipper/filters"
 	"gopkg.in/yaml.v2"
 
@@ -102,7 +104,7 @@ func (f *opaServeResponseFilter) Request(fc filters.FilterContext) {
 	pprof.SetGoroutineLabels(labelCtx)
 
 	span, ctx := f.opa.StartSpanFromContext(labelCtx)
-	defer span.Finish()
+	defer span.End()
 
 	if !f.opa.Healthy() {
 		f.opa.HandleInstanceNotReadyError(fc, span, !f.opa.EnvoyPluginConfig().DryRun)
@@ -154,7 +156,7 @@ func (f *opaServeResponseFilter) Request(fc filters.FilterContext) {
 		f.opa.ServeInvalidDecisionError(fc, span, result, err)
 		return
 	}
-	span.SetTag("opa.decision.allowed", allowed)
+	span.SetAttributes(attribute.Bool("opa.decision.allowed", allowed))
 
 	if allowed {
 		pprof.SetGoroutineLabels(pprof.WithLabels(labelCtx, pprof.Labels("opa.decision", "allow")))

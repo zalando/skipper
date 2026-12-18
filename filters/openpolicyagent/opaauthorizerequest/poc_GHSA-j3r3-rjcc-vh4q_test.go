@@ -25,8 +25,8 @@ import (
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
 	"github.com/zalando/skipper/filters/openpolicyagent"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy/proxytest"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 // gzipCompress compresses src and returns the gzip bytes.
@@ -79,7 +79,7 @@ func buildBodyParsingProxy(t *testing.T, upstreamHandler http.HandlerFunc) *prox
 		openpolicyagent.WithConfigTemplate(config),
 	}
 	registryOpts := []func(*openpolicyagent.OpenPolicyAgentRegistry) error{
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(instanceOpts...),
 	}
 
@@ -221,7 +221,7 @@ func TestContentEncodingAllowedWithoutBodyParsing(t *testing.T) {
 		openpolicyagent.WithConfigTemplate(config),
 	}
 	registryOpts := []func(*openpolicyagent.OpenPolicyAgentRegistry) error{
-		openpolicyagent.WithTracer(tracingtest.NewTracer()),
+		openpolicyagent.WithTracer(oteltest.NewTracer()),
 		openpolicyagent.WithOpenPolicyAgentInstanceConfig(instanceOpts...),
 	}
 

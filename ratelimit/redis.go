@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
-	"github.com/opentracing/opentracing-go/ext"
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/net"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 )
 
@@ -86,14 +86,13 @@ func (c *clusterLimitRedis) measureQuery(format, groupFormat string, fail *bool,
 	c.metrics.MeasureSince(key, start)
 }
 
-func (c *clusterLimitRedis) commonTags() opentracing.Tags {
-	return opentracing.Tags{
-		string(ext.Component): "skipper",
-		string(ext.SpanKind):  "client",
-		"ratelimit_type":      c.typ,
-		"group":               c.group,
-		"max_hits":            c.maxHits,
-		"window":              c.window.String(),
+func (c *clusterLimitRedis) commonAttributes() []attribute.KeyValue {
+	return []attribute.KeyValue{
+		attribute.String("component", "skipper"),
+		attribute.String("ratelimit_type", c.typ),
+		attribute.String("group", c.group),
+		attribute.Int64("max_hits", c.maxHits),
+		attribute.String("window", c.window.String()),
 	}
 }
 
@@ -109,15 +108,15 @@ func (c *clusterLimitRedis) commonTags() opentracing.Tags {
 // In case of allow it will additionally use ZADD with a second
 // roundtrip.
 //
-// Uses provided context for creating an OpenTracing span.
+// Uses provided context for creating an OpenTelemetry span.
 func (c *clusterLimitRedis) Allow(ctx context.Context, clearText string) bool {
 	c.metrics.IncCounter(RedisMetricsPrefix + "total")
 	now := time.Now()
 
-	var span opentracing.Span
-	if parentSpan := parentSpan(ctx); parentSpan != nil {
-		span = c.ringClient.StartSpan(redisAllowSpanName, opentracing.ChildOf(parentSpan.Context()), c.commonTags())
-		defer span.Finish()
+	var span trace.Span
+	if hasParentSpan(ctx) {
+		ctx, span = c.ringClient.StartSpan(ctx, redisAllowSpanName, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(c.commonAttributes()...))
+		defer span.End()
 	}
 
 	allow, err := c.allow(ctx, clearText)
@@ -133,7 +132,7 @@ func (c *clusterLimitRedis) Allow(ctx context.Context, clearText string) bool {
 		c.logError(msgFmt, err)
 	}
 	if span != nil {
-		span.SetTag("allowed", allow)
+		span.SetAttributes(attribute.Bool("allowed", allow))
 	}
 
 	c.measureQuery(redisAllowMetricsFormat, redisAllowMetricsFormatWithGroup, &failed, now)
@@ -214,7 +213,7 @@ func (c *clusterLimitRedis) Delta(clearText string) time.Duration {
 	return d
 }
 
-func redisSetError(span opentracing.Span, msg string, tagValue string) {
+func redisSetError(span trace.Span, msg string, tagValue string) {
 	setError(span, "redis", msg, tagValue)
 }
 
@@ -229,10 +228,10 @@ func (c *clusterLimitRedis) oldest(ctx context.Context, clearText string) (time.
 	key := c.prefixKey(s)
 	now := time.Now()
 
-	var span opentracing.Span
-	if parentSpan := parentSpan(ctx); parentSpan != nil {
-		span = c.ringClient.StartSpan(redisOldestScoreSpanName, opentracing.ChildOf(parentSpan.Context()), c.commonTags())
-		defer span.Finish()
+	var span trace.Span
+	if hasParentSpan(ctx) {
+		ctx, span = c.ringClient.StartSpan(ctx, redisOldestScoreSpanName, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(c.commonAttributes()...))
+		defer span.End()
 	}
 
 	res, err := c.ringClient.ZRangeByScoreWithScoresFirst(ctx, key, 0.0, float64(now.UnixNano()), 0, 1)
@@ -288,7 +287,7 @@ func (*clusterLimitRedis) Resize(string, int) {}
 // ratelimits being not strongly consistent across calls to Allow()
 // and RetryAfter() (or Allow and RetryAfterContext accordingly).
 //
-// Uses context for creating an OpenTracing span.
+// Uses context for creating an OpenTelemetry span.
 func (c *clusterLimitRedis) RetryAfterContext(ctx context.Context, clearText string) int {
 	// If less than 1s to wait -> so set to 1
 	const minWait = 1

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/opentracing/opentracing-go"
 	"github.com/zalando/skipper/filters"
 	snet "github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/secrets"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
 )
 
@@ -124,11 +124,11 @@ type OAuthConfig struct {
 	MaxIdleConnectionsPerHost int
 
 	// Tracer used for tokeninfo, access-token and refresh-token endpoint.
-	Tracer opentracing.Tracer
+	Tracer trace.Tracer
 
-	// OpenTracingClientTraceByTag instead of events use span Tags
+	// TracingClientTraceByTag instead of events use span attributes
 	// to measure client connection pool actions
-	OpenTracingClientTraceByTag bool
+	TracingClientTraceByTag bool
 }
 
 var (
@@ -184,7 +184,7 @@ func (c *OAuthConfig) Init() error {
 			c.ConnectionTimeout,
 			c.MaxIdleConnectionsPerHost,
 			c.Tracer,
-			c.OpenTracingClientTraceByTag,
+			c.TracingClientTraceByTag,
 		)
 		if err != nil {
 			return err
@@ -194,13 +194,13 @@ func (c *OAuthConfig) Init() error {
 
 	if c.AuthClient == nil {
 		c.AuthClient = snet.NewClient(snet.Options{
-			ResponseHeaderTimeout:   c.ConnectionTimeout,
-			TLSHandshakeTimeout:     c.ConnectionTimeout,
-			MaxIdleConnsPerHost:     c.MaxIdleConnectionsPerHost,
-			Tracer:                  c.Tracer,
-			OpentracingComponentTag: "skipper",
-			OpentracingSpanName:     "grantauth",
-			OpentracingEventsByTag:  c.OpenTracingClientTraceByTag,
+			ResponseHeaderTimeout: c.ConnectionTimeout,
+			TLSHandshakeTimeout:   c.ConnectionTimeout,
+			MaxIdleConnsPerHost:   c.MaxIdleConnectionsPerHost,
+			Tracer:                c.Tracer,
+			TracingComponentTag:   "skipper",
+			TracingSpanName:       "grantauth",
+			TracingEventsByTag:    c.TracingClientTraceByTag,
 		})
 	}
 

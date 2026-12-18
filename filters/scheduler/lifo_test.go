@@ -17,11 +17,11 @@ import (
 	"github.com/aryszka/jobqueue"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/metrics/metricstest"
+	"github.com/zalando/skipper/otel/oteltest"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/routing"
 	"github.com/zalando/skipper/routing/testdataclient"
 	"github.com/zalando/skipper/scheduler"
-	"github.com/zalando/skipper/tracing/tracingtest"
 )
 
 func TestNewLIFO(t *testing.T) {
@@ -514,10 +514,11 @@ func TestLifoErrors(t *testing.T) {
 
 	<-rt.FirstLoad()
 
-	tracer := tracingtest.NewTracer()
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(t.Context())
 	pr := proxy.WithParams(proxy.Params{
-		Routing:     rt,
-		OpenTracing: &proxy.OpenTracingParams{Tracer: tracer},
+		Routing: rt,
+		Tracing: &proxy.TracingParams{Tracer: tracer},
 	})
 	defer pr.Close()
 
@@ -526,20 +527,23 @@ func TestLifoErrors(t *testing.T) {
 
 	requestSpike(t, 20, ts.URL)
 
-	codes := make(map[uint16]int)
+	codes := make(map[int64]int)
 	for _, span := range tracer.FinishedSpans() {
-		if span.OperationName == "ingress" {
-			code := span.Tag("http.status_code").(uint16)
+		if span.Name == "ingress" {
+			codeVal, _ := oteltest.Attribute(&span, "http.status_code")
+			code := codeVal.AsInt64()
 			codes[code]++
+			errVal, hasErr := oteltest.Attribute(&span, "error")
 			if code >= 500 {
-				assert.Equal(t, true, span.Tag("error"))
+				assert.True(t, hasErr)
+				assert.Equal(t, true, errVal.AsBool())
 			} else {
-				assert.Nil(t, span.Tag("error"))
+				assert.False(t, hasErr)
 			}
 		}
 	}
 
-	assert.Equal(t, map[uint16]int{
+	assert.Equal(t, map[int64]int{
 		// 20 request in total, of which:
 		200: 5, // went straight to the backend
 		502: 7, // were queued and timed out as backend latency is greater than scheduling timeout
