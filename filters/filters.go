@@ -421,6 +421,7 @@ const (
 	CacheName                                  = "cache"
 	HTTPMessageSignatureName                   = "httpMessageSignature"
 	ProxySSLVerifyOffName                      = "proxySSLVerifyOff"
+	JA4FingerprintName                         = "ja4Fingerprint"
 
 	// Undocumented filters
 	HealthCheckName        = "healthcheck"

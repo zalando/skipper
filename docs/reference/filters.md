@@ -766,6 +766,27 @@ Example:
 * -> proxySSLVerifyOff() -> https://example.test
 ```
 
+### ja4Fingerprint
+
+Extracts the client's [JA4](https://github.com/FoxIO-LLC/ja4) TLS fingerprint from 
+the connection and stores it in Skipper's `StateBag` so downstream filters 
+(such as rate limiters or logging) can use it.
+
+By default, the fingerprint is stored under the key `"ja4"`. An optional string 
+argument can be provided to use a custom `StateBag` key.
+
+Example:
+
+```
+// Store the JA4 fingerprint in StateBag["ja4"]
+* -> ja4Fingerprint() -> "https://example.org"
+// Store the JA4 fingerprint in StateBag["clientJA4"]
+* -> ja4Fingerprint("clientJA4") -> "https://example.org"
+```
+
+Note: If the connection is plain HTTP or the TLS `ClientHello` could not be parsed, 
+no value is written to the `StateBag`.
+
 ## Diagnostics
 
 These filters are meant for diagnostic or load testing purposes.
