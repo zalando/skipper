@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/zalando/skipper/circuit"
 	"github.com/zalando/skipper/dataclients/kubernetes"
@@ -2122,7 +2123,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 	} else if o.Tracer != nil {
 		tracer = o.Tracer
 	} else {
-		tracer = otel.Tracer(otelTracerName)
+		tracer = noop.NewTracerProvider().Tracer(otelTracerName)
 		propagator = autoprop.NewTextMapPropagator()
 	}
 
