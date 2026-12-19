@@ -1,0 +1,14 @@
+kube_rg__prod__my_routegroup__all__0_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Path("/dup-1")
+	-> "http://10.2.0.1:80";
+
+kube_rg__prod__my_routegroup__all__1_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Path("/dup-2")
+	-> "http://10.2.0.1:80";
+
+kube_rg__prod__my_routegroup__all__2_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Path("/targets-fallback")
+	-> "http://10.2.0.1:80";

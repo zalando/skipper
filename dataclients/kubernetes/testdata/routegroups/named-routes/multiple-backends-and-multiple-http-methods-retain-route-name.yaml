@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-a
+  namespace: prod
+spec:
+  ports:
+  - port: 80
+    protocol: TCP
+    targetPort: 80
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: svc-a
+  namespace: prod
+subsets:
+- addresses:
+  - ip: 10.2.0.1
+  ports:
+  - port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-b
+  namespace: prod
+spec:
+  ports:
+  - port: 80
+    protocol: TCP
+    targetPort: 80
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: svc-b
+  namespace: prod
+subsets:
+- addresses:
+  - ip: 10.2.0.2
+  ports:
+  - port: 80
+---
+apiVersion: zalando.org/v1
+kind: RouteGroup
+metadata:
+  name: my-routegroup
+  namespace: prod
+spec:
+  hosts:
+  - api.example.org
+  backends:
+  - name: svc-a
+    type: service
+    serviceName: svc-a
+    servicePort: 80
+  - name: svc-b
+    type: service
+    serviceName: svc-b
+    servicePort: 80
+  defaultBackends:
+  - backendName: svc-a
+  routes:
+  - name: contacts
+    path: /contacts
+    methods:
+    - GET
+    - POST
+    backends:
+    - backendName: svc-a
+      weight: 80
+    - backendName: svc-b
+      weight: 20

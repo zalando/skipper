@@ -1,0 +1,5 @@
+kube_rg__prod__my_routegroup__get_contacts_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Method("GET")
+	&& Path("/contacts")
+	-> "http://10.2.0.1:80";
