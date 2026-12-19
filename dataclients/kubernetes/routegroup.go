@@ -281,7 +281,7 @@ func resolveExplicitRouteNames(ctx *routeGroupContext) []bool {
 
 	for routeIndex, rgr := range rg.Spec.Routes {
 		if conflictID[routeIndex] != "" {
-			ctx.logger.Warnf(
+			ctx.logger.Infof(
 				"Route %d name %q conflicts with generated route ID %q, falling back to positional ID",
 				routeIndex,
 				rgr.Name,
