@@ -1157,6 +1157,7 @@ func (p *Proxy) applyFiltersToRequest(f []*routing.RouteFilter, ctx *context, co
 		ctx.setMetricsPrefix(fi.Name)
 
 		parentCtx := ctx.request.Context()
+		ctx.requestFilterParent = parentCtx
 		labelCtx := pprof.WithLabels(parentCtx, pprof.Labels("skipper.filter", fi.Name))
 		pprof.SetGoroutineLabels(labelCtx)
 		ctx.request = ctx.request.WithContext(labelCtx)
@@ -1164,7 +1165,8 @@ func (p *Proxy) applyFiltersToRequest(f []*routing.RouteFilter, ctx *context, co
 		fi.Request(ctx)
 		(*counter)++
 
-		ctx.request = ctx.request.WithContext(parentCtx)
+		ctx.request = ctx.request.WithContext(ctx.requestFilterParent)
+		ctx.requestFilterParent = nil
 		pprof.SetGoroutineLabels(parentCtx)
 
 		p.metrics.MeasureFilterRequest(fi.Name, start)

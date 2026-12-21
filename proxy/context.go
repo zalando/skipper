@@ -14,6 +14,7 @@ import (
 	"github.com/zalando/skipper/metrics"
 	hostPred "github.com/zalando/skipper/predicates/host"
 	"github.com/zalando/skipper/routing"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/trace"
 
 	log "github.com/sirupsen/logrus"
@@ -30,6 +31,7 @@ type flushedResponseWriter interface {
 type context struct {
 	responseWriter       flushedResponseWriter
 	request              *http.Request
+	requestFilterParent  stdlibcontext.Context
 	response             *http.Response
 	route                *routing.Route
 	deprecatedServed     bool
@@ -246,6 +248,16 @@ func (c *context) LookupTemplate(key string) string {
 	return c.proxy.customTemplateLookup(c, key)
 }
 
+// SetRequestBaggage applies baggage to the current filter and its parent context.
+func (c *context) SetRequestBaggage(b baggage.Baggage) bool {
+	if c.requestFilterParent == nil {
+		return false
+	}
+	c.requestFilterParent = baggage.ContextWithBaggage(c.requestFilterParent, b)
+	*c.request = *c.request.WithContext(baggage.ContextWithBaggage(c.request.Context(), b))
+	return true
+}
+
 func (c *context) Logger() filters.FilterContextLogger {
 	if c.logger == nil {
 		traceID := getTraceID(c.initialSpan)
@@ -303,6 +315,7 @@ func (c *context) metricsHost() string {
 
 func (c *context) clone() *context {
 	cc := *c
+	cc.requestFilterParent = nil
 
 	// preserve the original path params by cloning the set:
 	cc.pathParams = appendParams(nil, c.pathParams)
@@ -372,6 +385,9 @@ func (c *context) loopbackInternal(discardResponse bool) {
 	)
 	defer loopSpan.End()
 	c.request = c.request.WithContext(loopCtx)
+	outerFilterParent := c.requestFilterParent
+	c.requestFilterParent = nil
+	defer func() { c.requestFilterParent = outerFilterParent }()
 	if !discardResponse {
 		defer func() {
 			c.request = c.request.WithContext(origCtx)
