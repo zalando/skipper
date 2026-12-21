@@ -102,21 +102,32 @@ func (err *definitionError) Error() string {
 // rx identifying the 'free form' wildcards at the end of the paths
 var freeWildcardRx = regexp.MustCompile("/[*][^/]*$")
 
-// compiles all rxs or fails
-func getCompiledRxs(compiled map[string]*regexp.Regexp, exps []string) ([]*regexp.Regexp, error) {
+type regexpCache struct {
+	previous map[string]*regexp.Regexp
+	current  map[string]*regexp.Regexp
+}
+
+func (c *regexpCache) compile(exps []string) ([]*regexp.Regexp, error) {
 	rxs := make([]*regexp.Regexp, 0, len(exps))
 	for _, exp := range exps {
-		if rx, ok := compiled[exp]; ok {
+		if rx := c.current[exp]; rx != nil {
 			rxs = append(rxs, rx)
 			continue
 		}
 
-		rx, err := regexp.Compile(exp)
-		if err != nil {
-			return nil, err
+		rx := c.previous[exp]
+		if rx == nil {
+			var err error
+			rx, err = regexp.Compile(exp)
+			if err != nil {
+				return nil, err
+			}
 		}
 
-		compiled[exp] = rx
+		if c.current == nil {
+			c.current = make(map[string]*regexp.Regexp)
+		}
+		c.current[exp] = rx
 		rxs = append(rxs, rx)
 	}
 
@@ -212,20 +223,13 @@ func normalizePath(r *Route) (string, error) {
 	return sb.String(), nil
 }
 
-// creates a new leaf matcher. preprocesses the
-// Host, PathRegexp, Header and HeaderRegexp
-// conditions.
-//
-// Using a set of regular expressions shared in
-// the current generation to preserve the
-// compiled instances.
-func newLeaf(r *Route, rxs map[string]*regexp.Regexp) (*leafMatcher, error) {
-	hostRxs, err := getCompiledRxs(rxs, r.HostRegexps)
+func newLeaf(r *Route, cache *regexpCache) (*leafMatcher, error) {
+	hostRxs, err := cache.compile(r.HostRegexps)
 	if err != nil {
 		return nil, err
 	}
 
-	pathRxs, err := getCompiledRxs(rxs, r.PathRegexps)
+	pathRxs, err := cache.compile(r.PathRegexps)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +237,7 @@ func newLeaf(r *Route, rxs map[string]*regexp.Regexp) (*leafMatcher, error) {
 	headerExps := r.HeaderRegexps
 	allHeaderRxs := make(map[string][]*regexp.Regexp)
 	for k, exps := range headerExps {
-		headerRxs, err := getCompiledRxs(rxs, exps)
+		headerRxs, err := cache.compile(exps)
 		if err != nil {
 			return nil, err
 		}
@@ -318,16 +322,21 @@ func addSubtreeLeafsToPath(pms map[string]*pathMatcher, path string, l *leafMatc
 // on the rest of the conditions so that most strict route
 // definition matches first.
 func newMatcher(rs []*Route, o MatchingOptions) (*matcher, []*definitionError) {
+	var cache regexpCache
+	return newMatcherWithCache(rs, o, &cache)
+}
+
+func newMatcherWithCache(rs []*Route, o MatchingOptions, cache *regexpCache) (*matcher, []*definitionError) {
 	var (
 		errors     []*definitionError
 		rootLeaves leafMatchers
 	)
 
 	pathMatchers := make(map[string]*pathMatcher)
-	compiledRxs := make(map[string]*regexp.Regexp)
+	cache.previous, cache.current = cache.current, nil
 
 	for i, r := range rs {
-		l, err := newLeaf(r, compiledRxs)
+		l, err := newLeaf(r, cache)
 		if err != nil {
 			errors = append(errors, &definitionError{r.Id, i, err})
 			continue
@@ -354,6 +363,8 @@ func newMatcher(rs []*Route, o MatchingOptions) (*matcher, []*definitionError) {
 		}
 		addLeafToPath(pathMatchers, path, l)
 	}
+
+	cache.previous = nil
 
 	pathTree := &pathmux.Tree{}
 	errors = append(errors, addTreeMatchers(pathTree, pathMatchers)...)

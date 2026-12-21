@@ -667,6 +667,7 @@ func closeFilters(rfs []*RouteFilter) {
 // when an update is received on one of the data clients.
 func receiveRouteMatcher(o Options, out chan<- *routeTable, quit <-chan struct{}) {
 	updates := receiveRouteDefs(o, quit)
+	var cache regexpCache
 	var (
 		rt           *routeTable
 		outRelay     chan<- *routeTable
@@ -693,7 +694,7 @@ func receiveRouteMatcher(o Options, out chan<- *routeTable, quit <-chan struct{}
 				routes = o.PostProcessors[i].Do(routes)
 			}
 
-			m, errs := newMatcher(routes, o.MatchingOptions)
+			m, errs := newMatcherWithCache(routes, o.MatchingOptions, &cache)
 
 			invalidRouteIds := make(map[string]struct{})
 			validRoutes := []*eskip.Route{}

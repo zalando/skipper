@@ -785,14 +785,14 @@ func TestMatchWildcardPaths(t *testing.T) {
 }
 
 func TestCompileRegexpsError(t *testing.T) {
-	_, err := getCompiledRxs(make(map[string]*regexp.Regexp), []string{"**"})
+	_, err := new(regexpCache).compile([]string{"**"})
 	if err == nil {
 		t.Error("failed to fail")
 	}
 }
 
 func TestCompileRegexps(t *testing.T) {
-	rxs, err := getCompiledRxs(make(map[string]*regexp.Regexp), []string{"some", "expressions"})
+	rxs, err := new(regexpCache).compile([]string{"some", "expressions"})
 	if err != nil || len(rxs) != 2 {
 		t.Error("failed to compile regexps", err, len(rxs))
 	}
@@ -805,7 +805,7 @@ func TestMakeLeafInvalidHostRx(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r, &regexpCache{})
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -818,7 +818,7 @@ func TestMakeLeafInvalidPathRx(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r, &regexpCache{})
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -831,7 +831,7 @@ func TestMakeLeafInvalidHeaderRegexp(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r, &regexpCache{})
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -850,7 +850,7 @@ func TestMakeLeaf(t *testing.T) {
 		t.Error(err)
 	}
 
-	l, err := newLeaf(r, make(map[string]*regexp.Regexp))
+	l, err := newLeaf(r, &regexpCache{})
 	if err != nil || l.method != "PUT" ||
 		len(l.hostRxs) != 1 || len(l.pathRxs) != 1 ||
 		len(l.headersExact) != 1 || len(l.headersRegexp) != 1 ||
