@@ -10,7 +10,6 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/auth"
-	"github.com/zalando/skipper/net/dnstest"
 )
 
 type testRevokeError struct {
@@ -97,8 +96,6 @@ func TestGrantLogout(t *testing.T) {
 		expectCookieDomain = "skipper.test"
 	)
 
-	dnstest.LoopbackNames(t, applicationDomain)
-
 	provider := newGrantLogoutTestServer()
 	defer provider.Close()
 
@@ -183,8 +180,6 @@ func TestGrantLogout(t *testing.T) {
 
 func TestGrantLogoutNoRevokeTokenURL(t *testing.T) {
 	const applicationDomain = "foo.skipper.test"
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	zero := 0
 	config := newGrantTestConfig("http://invalid.test", "http://invalid.test")

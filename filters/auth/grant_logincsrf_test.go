@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/skipper/eskip"
-	"github.com/zalando/skipper/net/dnstest"
 	"github.com/zalando/skipper/proxy/proxytest"
 )
 
@@ -106,8 +105,6 @@ func newBrowser(t *testing.T, proxy *proxytest.TestProxy) *http.Client {
 // Skipper itself minted, in any browser.
 func TestGrantLoginCSRF(t *testing.T) {
 	const applicationDomain = "foo.skipper.test"
-
-	dnstest.LoopbackNames(t, applicationDomain)
 
 	provider := newIdentityAuthServer()
 	defer provider.Close()
