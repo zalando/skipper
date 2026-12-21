@@ -329,6 +329,92 @@ spec:
 		rgFlag := assertForwardRoute(t, client, p.URL, "rg.example.test", "/fwd", "kube_rg__default__rgfwd__all__0_0", fwdBackend)
 		assertNormalRoute(t, client, p.URL, "rg.example.test", "/normal", rgFlag, normalBackend)
 	})
+
+	t.Run("kubernetes-ingress-zero-endpoints", func(t *testing.T) {
+		fwdBackend := newForwardTestBackend(t, "forwarded")
+
+		spec := `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ingnoeps
+  namespace: default
+  annotations:
+    zalando.org/skipper-backend: forward
+    zalando.org/skipper-routes: Method("OPTIONS") -> status(200) -> <shunt>
+spec:
+  rules:
+  - host: ing-no-eps.example.test
+    http:
+      paths:
+      - backend:
+          service:
+            name: ingnoeps
+            port:
+              number: 80
+        pathType: ImplementationSpecific
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingnoeps
+  namespace: default
+spec:
+  clusterIP: 10.3.190.98
+  ports:
+  - name: main
+    port: 80
+    protocol: TCP
+    targetPort: 7272
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: ingnoeps
+  namespace: default
+subsets: []
+`
+
+		api, err := kubernetestest.NewAPI(kubernetestest.TestAPIOptions{}, strings.NewReader(spec))
+		require.NoError(t, err)
+
+		apiSrv := httptest.NewServer(api)
+		t.Cleanup(apiSrv.Close)
+
+		dc, err := kubernetes.New(kubernetes.Options{
+			KubernetesURL:     apiSrv.URL,
+			ForwardBackendURL: fwdBackend.server.URL,
+		})
+		require.NoError(t, err)
+		t.Cleanup(dc.Close)
+
+		p := proxytest.WithRoutingOptions(builtin.MakeRegistry(), routing.Options{
+			DataClients:   []routing.DataClient{dc},
+			PreProcessors: []routing.PreProcessor{eskip.ForwardPreProcessor(fwdBackend.server.URL)},
+			PollTimeout:   time.Hour,
+		})
+		t.Cleanup(func() { _ = p.Close() })
+
+		client := p.Client()
+		t.Cleanup(client.CloseIdleConnections)
+
+		assertForwardRoute(t, client, p.URL, "ing-no-eps.example.test", "/", "kube_default__ingnoeps__ing_no_eps_example_test____ingnoeps", fwdBackend)
+
+		fwdBackend.reset()
+		req, err := http.NewRequest(http.MethodOptions, p.URL+"/", nil)
+		require.NoError(t, err)
+		req.Host = "ing-no-eps.example.test"
+
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, int32(0), fwdBackend.hits.Load())
+	})
 }
 
 func TestForwardDataClientsNegative(t *testing.T) {
