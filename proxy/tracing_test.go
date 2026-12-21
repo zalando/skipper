@@ -1305,17 +1305,21 @@ func TestFilterAddedOTelBaggage(t *testing.T) {
 	ps := httptest.NewServer(tp.proxy)
 	defer ps.Close()
 
-	req, err := http.NewRequest(http.MethodGet, ps.URL, nil)
-	require.NoError(t, err)
-	req.Header.Set("baggage", "city=New%20Hope%25;source=client")
-	rsp, err := ps.Client().Do(req)
-	require.NoError(t, err)
-	defer rsp.Body.Close()
-	header, err := io.ReadAll(rsp.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, rsp.StatusCode)
+	forward := func(path string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ps.URL+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("baggage", "city=New%20Hope%25;source=client")
+		rsp, err := ps.Client().Do(req)
+		require.NoError(t, err)
+		defer rsp.Body.Close()
+		header, err := io.ReadAll(rsp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rsp.StatusCode)
+		return string(header)
+	}
 
-	got, err := baggage.Parse(string(header))
+	got, err := baggage.Parse(forward("/"))
 	require.NoError(t, err)
 	assert.Equal(t, addedValue, got.Member("color").Value())
 	city := got.Member("city")
@@ -1330,6 +1334,7 @@ func TestFilterAddedOTelBaggage(t *testing.T) {
 		return span != nil
 	}, time.Second, time.Millisecond)
 	verifyTag(t, span, "test.color", addedValue)
+	assert.Empty(t, forward("/clear"))
 }
 
 type addTestBaggage struct {
@@ -1346,12 +1351,16 @@ func (f addTestBaggage) Request(ctx filters.FilterContext) {
 	req := ctx.Request()
 	label, _ := pprof.Label(req.Context(), "skipper.filter")
 	assert.Equal(f.t, f.Name(), label)
-	bag, err := baggage.FromContext(req.Context()).SetMember(f.member)
-	*req = *req.WithContext(stdcontext.WithValue(req.Context(), testFilterContextKey{}, "filter only"))
-	if assert.NoError(f.t, err) {
-		assert.True(f.t, filters.SetRequestBaggage(ctx, bag))
-	}
 	req.Header.Del("baggage")
+	filterCtx := stdcontext.WithValue(req.Context(), testFilterContextKey{}, "filter only")
+	if req.URL.Path == "/clear" {
+		*req = *req.WithContext(baggage.ContextWithoutBaggage(filterCtx))
+		return
+	}
+	bag, err := baggage.FromContext(filterCtx).SetMember(f.member)
+	if assert.NoError(f.t, err) {
+		*req = *req.WithContext(baggage.ContextWithBaggage(filterCtx, bag))
+	}
 }
 
 func (f addTestBaggage) Response(ctx filters.FilterContext) {

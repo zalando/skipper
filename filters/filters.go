@@ -8,7 +8,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -55,7 +54,9 @@ type FilterContext interface {
 	ResponseWriter() http.ResponseWriter
 
 	// The incoming request object. It is forwarded to the route endpoint
-	// with its properties changed by the filters.
+	// with its properties changed by the filters. If a request filter replaces
+	// its context in place (*req = *req.WithContext(newCtx)), the proxy
+	// preserves only the OpenTelemetry baggage from the replacement context.
 	Request() *http.Request
 
 	// The response object. It is returned to the client with its
@@ -145,16 +146,6 @@ type FilterContext interface {
 	// RouteId Returns the route ID of the currently matched route or an empty string
 	// if no route has been matched yet.
 	RouteId() string
-}
-
-// SetRequestBaggage replaces the OpenTelemetry baggage on the request. Call it
-// from a request filter to make the baggage available to later filters and to the
-// outbound propagator. To keep existing members, start with
-// baggage.FromContext(ctx.Request().Context()).
-// It returns false if the filter context does not support the update.
-func SetRequestBaggage(ctx FilterContext, b baggage.Baggage) bool {
-	setter, ok := ctx.(interface{ SetRequestBaggage(baggage.Baggage) bool })
-	return ok && setter.SetRequestBaggage(b)
 }
 
 // FilterContextLogger is the logger which logs messages with additional context information.
