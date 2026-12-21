@@ -54,7 +54,9 @@ type FilterContext interface {
 	ResponseWriter() http.ResponseWriter
 
 	// The incoming request object. It is forwarded to the route endpoint
-	// with its properties changed by the filters.
+	// with its properties changed by the filters. If a request filter replaces
+	// its context in place (*req = *req.WithContext(newCtx)), the proxy
+	// preserves only the OpenTelemetry baggage from the replacement context.
 	Request() *http.Request
 
 	// The response object. It is returned to the client with its

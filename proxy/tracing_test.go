@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/zalando/skipper/routing"
 	"go.opentelemetry.io/contrib/propagators/autoprop"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	oteltracesdk "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -1276,6 +1278,95 @@ func TestOTelBaggageExtractionPreservesIngressSpan(t *testing.T) {
 	assert.NotEmpty(t, gotSpanID)
 	assert.NotEqual(t, "b7ad6b7169203331", gotSpanID,
 		"native OTel context should keep skipper's own ingress span, not the incoming traceparent's span")
+}
+
+func TestFilterAddedOTelBaggage(t *testing.T) {
+	const addedValue = "blue sky + 50%"
+	member, err := baggage.NewMemberRaw("color", addedValue)
+	require.NoError(t, err)
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("baggage"))
+	}))
+	defer backend.Close()
+
+	tracer := oteltest.NewTracer()
+	defer tracer.Shutdown(stdcontext.Background())
+
+	fr := builtin.MakeRegistry()
+	fr.Register(addTestBaggage{t: t, member: member})
+	doc := fmt.Sprintf(`r: * -> testAddBaggage() -> tracingBaggageToTag("color", "test.color") -> "%s"`, backend.URL)
+	tp, err := newCustomTestProxy(nil, fr, doc, Params{
+		Tracing: &TracingParams{Tracer: tracer, Propagator: propagation.Baggage{}},
+	}, nil)
+	require.NoError(t, err)
+	defer tp.close()
+
+	ps := httptest.NewServer(tp.proxy)
+	defer ps.Close()
+
+	forward := func(path string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ps.URL+path, nil)
+		require.NoError(t, err)
+		req.Header.Set("baggage", "city=New%20Hope%25;source=client")
+		rsp, err := ps.Client().Do(req)
+		require.NoError(t, err)
+		defer rsp.Body.Close()
+		header, err := io.ReadAll(rsp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rsp.StatusCode)
+		return string(header)
+	}
+
+	got, err := baggage.Parse(forward("/"))
+	require.NoError(t, err)
+	assert.Equal(t, addedValue, got.Member("color").Value())
+	city := got.Member("city")
+	assert.Equal(t, "New Hope%", city.Value())
+	props := city.Properties()
+	if assert.Len(t, props, 1) {
+		assert.Equal(t, "source=client", props[0].String())
+	}
+	var span *tracetest.SpanStub
+	require.Eventually(t, func() bool {
+		span = tracer.FindSpan("ingress")
+		return span != nil
+	}, time.Second, time.Millisecond)
+	verifyTag(t, span, "test.color", addedValue)
+	assert.Empty(t, forward("/clear"))
+}
+
+type addTestBaggage struct {
+	t      *testing.T
+	member baggage.Member
+}
+
+func (f addTestBaggage) Name() string                               { return "testAddBaggage" }
+func (f addTestBaggage) CreateFilter([]any) (filters.Filter, error) { return f, nil }
+
+type testFilterContextKey struct{}
+
+func (f addTestBaggage) Request(ctx filters.FilterContext) {
+	req := ctx.Request()
+	label, _ := pprof.Label(req.Context(), "skipper.filter")
+	assert.Equal(f.t, f.Name(), label)
+	req.Header.Del("baggage")
+	filterCtx := stdcontext.WithValue(req.Context(), testFilterContextKey{}, "filter only")
+	if req.URL.Path == "/clear" {
+		*req = *req.WithContext(baggage.ContextWithoutBaggage(filterCtx))
+		return
+	}
+	bag, err := baggage.FromContext(filterCtx).SetMember(f.member)
+	if assert.NoError(f.t, err) {
+		*req = *req.WithContext(baggage.ContextWithBaggage(filterCtx, bag))
+	}
+}
+
+func (f addTestBaggage) Response(ctx filters.FilterContext) {
+	_, ok := pprof.Label(ctx.Request().Context(), "skipper.filter")
+	assert.False(f.t, ok, "filter profiling label must not outlive the request filter")
+	assert.Nil(f.t, ctx.Request().Context().Value(testFilterContextKey{}))
 }
 
 func TestGlobalNoopPropagatorNotOverridden(t *testing.T) {

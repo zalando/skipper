@@ -48,6 +48,7 @@ import (
 	"github.com/zalando/skipper/routing"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -1164,6 +1165,9 @@ func (p *Proxy) applyFiltersToRequest(f []*routing.RouteFilter, ctx *context, co
 		fi.Request(ctx)
 		(*counter)++
 
+		if filterCtx := ctx.request.Context(); filterCtx != labelCtx {
+			parentCtx = baggage.ContextWithBaggage(parentCtx, baggage.FromContext(filterCtx))
+		}
 		ctx.request = ctx.request.WithContext(parentCtx)
 		pprof.SetGoroutineLabels(parentCtx)
 
