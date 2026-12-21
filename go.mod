@@ -22,7 +22,7 @@ require (
 	github.com/golang-jwt/jwt/v4 v4.5.2
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/miekg/dns v1.1.74
 	github.com/molecule-man/go-brrr v1.3.1
 	github.com/oklog/ulid v1.3.1
@@ -43,9 +43,9 @@ require (
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/tidwall/gjson v1.21.3
 	github.com/tsenart/vegeta v12.7.0+incompatible
-	github.com/valkey-io/valkey-go v1.0.80
-	github.com/valkey-io/valkey-go/valkeyhook v1.0.80
-	github.com/valkey-io/valkey-go/valkeyotel v1.0.80
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyhook v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
 	github.com/yookoala/gofast v0.8.0
 	github.com/yuin/gopher-lua v1.1.2
 	go.opentelemetry.io/contrib/exporters/autoexport v0.73.0
@@ -61,7 +61,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
