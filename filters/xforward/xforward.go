@@ -46,11 +46,7 @@ func (f filter) CreateFilter([]any) (filters.Filter, error) {
 }
 
 func (f filter) Request(ctx filters.FilterContext) {
-	req := ctx.OriginalRequest()
-	if req == nil {
-		req = ctx.Request()
-	}
-	f.headers.Set(req)
+	f.headers.Set(ctx.Request())
 }
 
 func (filter) Response(filters.FilterContext) {}
