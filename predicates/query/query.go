@@ -71,7 +71,7 @@ func (s *spec) Create(args []any) (routing.Predicate, error) {
 		if !ok2 {
 			return nil, predicates.ErrInvalidPredicateParameters
 		}
-		valueExp, err := regexp.Compile(value)
+		valueExp, err := predicates.CompileRegexp(value)
 		if err != nil {
 			return nil, err
 		}

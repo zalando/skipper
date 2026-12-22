@@ -785,14 +785,14 @@ func TestMatchWildcardPaths(t *testing.T) {
 }
 
 func TestCompileRegexpsError(t *testing.T) {
-	_, err := getCompiledRxs(make(map[string]*regexp.Regexp), []string{"**"})
+	_, err := getCompiledRxs([]string{"**"})
 	if err == nil {
 		t.Error("failed to fail")
 	}
 }
 
 func TestCompileRegexps(t *testing.T) {
-	rxs, err := getCompiledRxs(make(map[string]*regexp.Regexp), []string{"some", "expressions"})
+	rxs, err := getCompiledRxs([]string{"some", "expressions"})
 	if err != nil || len(rxs) != 2 {
 		t.Error("failed to compile regexps", err, len(rxs))
 	}
@@ -805,7 +805,7 @@ func TestMakeLeafInvalidHostRx(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r)
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -818,7 +818,7 @@ func TestMakeLeafInvalidPathRx(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r)
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -831,7 +831,7 @@ func TestMakeLeafInvalidHeaderRegexp(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = newLeaf(r, make(map[string]*regexp.Regexp))
+	_, err = newLeaf(r)
 	if err == nil {
 		t.Error("failed to fail")
 	}
@@ -850,12 +850,22 @@ func TestMakeLeaf(t *testing.T) {
 		t.Error(err)
 	}
 
-	l, err := newLeaf(r, make(map[string]*regexp.Regexp))
+	l, err := newLeaf(r)
 	if err != nil || l.method != "PUT" ||
 		len(l.hostRxs) != 1 || len(l.pathRxs) != 1 ||
 		len(l.headersExact) != 1 || len(l.headersRegexp) != 1 ||
 		l.route.Backend != "https://example.org" {
 		t.Error("failed to create leaf")
+	}
+
+	l2, err := newLeaf(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.hostRxs[0] != l2.hostRxs[0] ||
+		l.pathRxs[0] != l2.pathRxs[0] ||
+		l.headersRegexp["Some-Header"][0] != l2.headersRegexp["Some-Header"][0] {
+		t.Error("expected compiled regexps to be reused across leaves")
 	}
 }
 

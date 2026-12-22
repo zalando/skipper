@@ -227,7 +227,7 @@ func (s *spec) Create(args []any) (routing.Predicate, error) {
 		case matchModeExact:
 			matcher = exactMatcher{expected: value}
 		case matchModeRegexp:
-			re, err := regexp.Compile(value)
+			re, err := predicates.CompileRegexp(value)
 			if err != nil {
 				return nil, predicates.ErrInvalidPredicateParameters
 			}
