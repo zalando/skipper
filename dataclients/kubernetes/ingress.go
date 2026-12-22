@@ -88,6 +88,14 @@ func (ic *ingressContext) addHostRoute(host string, route *eskip.Route) {
 	ic.hostRoutes[host] = append(ic.hostRoutes[host], route)
 }
 
+func (ic *ingressContext) isForwardBackend() bool {
+	if ic.forwardBackendURL == "" || ic.annotationBackend == "" {
+		return false
+	}
+	be, err := eskip.BackendTypeFromString(ic.annotationBackend)
+	return err == nil && be == eskip.ForwardBackend
+}
+
 func (ic *ingressContext) applyBackend(route *eskip.Route) {
 	if ic.forwardBackendURL == "" || ic.annotationBackend == "" || route == nil {
 		return

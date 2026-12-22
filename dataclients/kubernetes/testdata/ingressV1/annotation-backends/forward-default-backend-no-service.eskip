@@ -1,0 +1,3 @@
+kube_default__myapp______:
+	*
+	-> <forward>;

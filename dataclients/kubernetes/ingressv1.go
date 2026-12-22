@@ -97,6 +97,17 @@ func convertPathRuleV1(
 	svcPort := prule.Backend.Service.Port
 	svcName := prule.Backend.Service.Name
 
+	if ic.isForwardBackend() {
+		r := &eskip.Route{
+			Id:          routeID(ns, name, host, prule.Path, svcName),
+			BackendType: eskip.ForwardBackend,
+			HostRegexps: hostRegexp,
+		}
+
+		traffic.apply(r)
+		return r, nil
+	}
+
 	svc, err = state.getService(ns, svcName)
 	if err != nil {
 		ic.logger.Errorf("Failed to get service %s, %s", svcName, svcPort)
@@ -387,6 +398,13 @@ func (ing *ingress) convertDefaultBackendV1(
 	)
 
 	dataclientZone := ic.zone
+
+	if ic.isForwardBackend() {
+		return &eskip.Route{
+			Id:          routeID(ns, name, "", "", ""),
+			BackendType: eskip.ForwardBackend,
+		}, true, nil
+	}
 
 	svc, err := state.getService(ns, svcName)
 	if err != nil {
