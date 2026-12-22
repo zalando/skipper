@@ -284,6 +284,17 @@ You can see our netcat (nc) backend observes `/foo/bar` as path and
 not `/foo/bar/bar`, if filters would be applied in the route with
 `<forward>`.
 
+On Kubernetes `Ingress` resources with the
+`zalando.org/skipper-backend: forward` annotation, dropping filters on
+the forwarding route is expected behavior. Filters configured via
+annotations (for example `zalando.org/skipper-filter` or
+`zalando.org/ratelimit`) as well as default filters are stripped from
+the `<forward>` route so they are not executed twice across source and
+target clusters. Only `annotate` filters are preserved so automations
+that rely on route annotations continue to match. Custom `<shunt>`
+routes defined via `zalando.org/skipper-routes` on the same Ingress are
+not forwarding routes and keep their filters.
+
 ## Load Balancer backend
 
 The loadbalancer backend, `<$algorithm, "backend1", "backend2">`, will

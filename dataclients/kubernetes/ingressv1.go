@@ -285,6 +285,10 @@ func (ing *ingress) addEndpointsRuleV1(ic *ingressContext, host string, prule *d
 		appendAnnotationFilters(ing.kubernetesEastWestRangeAnnotationFiltersAppend, meta.Annotations, endpointsRoute)
 	}
 
+	if endpointsRoute.BackendType == eskip.ForwardBackend {
+		endpointsRoute.Filters = preserveAnnotateFilters(endpointsRoute.Filters)
+	}
+
 	if ing.kubernetesEnableEastWest {
 		ewRoute := createEastWestRouteIng(ing.kubernetesEastWestDomain, meta.Name, meta.Namespace, endpointsRoute)
 		ewHost := fmt.Sprintf("%s.%s.%s", meta.Name, meta.Namespace, ing.kubernetesEastWestDomain)
