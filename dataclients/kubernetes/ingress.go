@@ -14,6 +14,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/zalando/skipper/dataclients/kubernetes/definitions"
 	"github.com/zalando/skipper/eskip"
+	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/secrets/certregistry"
 )
 
@@ -88,8 +89,29 @@ func (ic *ingressContext) addHostRoute(host string, route *eskip.Route) {
 	ic.hostRoutes[host] = append(ic.hostRoutes[host], route)
 }
 
+func (ic *ingressContext) isForwardBackend() bool {
+	if ic.forwardBackendURL == "" || ic.annotationBackend == "" {
+		return false
+	}
+	be, err := eskip.BackendTypeFromString(ic.annotationBackend)
+	return err == nil && be == eskip.ForwardBackend
+}
+
+func preserveAnnotateFilters(fs []*eskip.Filter) []*eskip.Filter {
+	var preserved []*eskip.Filter
+	for _, f := range fs {
+		if f.Name == filters.AnnotateName {
+			preserved = append(preserved, f)
+		}
+	}
+	return preserved
+}
+
 func (ic *ingressContext) applyBackend(route *eskip.Route) {
 	if ic.forwardBackendURL == "" || ic.annotationBackend == "" || route == nil {
+		return
+	}
+	if route.Shunt || route.BackendType == eskip.ShuntBackend {
 		return
 	}
 	if be, err := eskip.BackendTypeFromString(ic.annotationBackend); err != nil {
@@ -97,9 +119,11 @@ func (ic *ingressContext) applyBackend(route *eskip.Route) {
 	} else {
 		switch be {
 		case eskip.ForwardBackend:
-			route.BackendType = eskip.NetworkBackend
-			route.Backend = ic.forwardBackendURL
-			route.Filters = []*eskip.Filter{}
+			route.BackendType = eskip.ForwardBackend
+			route.Backend = ""
+			route.LBEndpoints = nil
+			route.LBAlgorithm = ""
+			route.Filters = preserveAnnotateFilters(route.Filters)
 		}
 	}
 }
@@ -425,14 +449,19 @@ func (ing *ingress) applyBackend(i *definitions.IngressV1Item, r *eskip.Route) {
 	if ing.forwardBackendURL == "" || r == nil {
 		return
 	}
+	if r.Shunt || r.BackendType == eskip.ShuntBackend {
+		return
+	}
 	if be, err := annotationBackend(i.Metadata); err != nil {
 		return
 	} else {
 		switch be {
 		case eskip.ForwardBackend:
-			r.BackendType = eskip.NetworkBackend
-			r.Backend = ing.forwardBackendURL
-			r.Filters = []*eskip.Filter{}
+			r.BackendType = eskip.ForwardBackend
+			r.Backend = ""
+			r.LBEndpoints = nil
+			r.LBAlgorithm = ""
+			r.Filters = preserveAnnotateFilters(r.Filters)
 		}
 	}
 }

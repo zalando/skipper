@@ -3,6 +3,7 @@ package eskip
 //go:generate goyacc -l -v "" -o parser.go -p eskip parser.y
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -227,17 +228,85 @@ func ForwardPreProcessor(s string) *fwdBackend {
 	}
 }
 
-func (fb *fwdBackend) Do(routes []*Route) []*Route {
-	for i := range routes {
-		switch routes[i].BackendType {
-		case ForwardBackend:
-			routes[i].Backend = fb.target
-			routes[i].BackendType = NetworkBackend
-			routes[i].Filters = nil // important to not run duplicate set of filters
+func forwardLoopFlag(routeID, target string) string {
+	sum := sha256.Sum256([]byte(target))
+	return fmt.Sprintf("%s:%x", routeID, sum[:8])
+}
+
+func preserveAnnotateFilters(filters []*Filter) []*Filter {
+	var preserved []*Filter
+	for _, f := range filters {
+		if f.Name == "annotate" {
+			preserved = append(preserved, f)
 		}
 	}
+	return preserved
+}
 
-	return routes
+func (fb *fwdBackend) Do(routes []*Route) []*Route {
+	if fb.target == "" {
+		return routes
+	}
+
+	var nextRoutes []*Route
+	var loopRoutes []*Route
+	for i, r := range routes {
+		if r.BackendType != ForwardBackend {
+			continue
+		}
+
+		if nextRoutes == nil {
+			nextRoutes = make([]*Route, len(routes))
+			copy(nextRoutes, routes)
+		}
+
+		flag := forwardLoopFlag(r.Id, fb.target)
+
+		fwdRoute := r.Copy()
+		fwdRoute.Backend = fb.target
+		fwdRoute.BackendType = NetworkBackend
+		fwdRoute.Filters = append(preserveAnnotateFilters(fwdRoute.Filters), &Filter{
+			Name: "appendRequestHeader",
+			Args: []interface{}{"x-skipper-request-flags", flag},
+		})
+		nextRoutes[i] = fwdRoute
+
+		loopRoute := r.Copy()
+		loopRoute.Id += "_loop"
+		loopRoute.BackendType = ShuntBackend
+		loopRoute.Backend = ""
+		for j, p := range loopRoute.Predicates {
+			switch p.Name {
+			case "Traffic", "TrafficSegment":
+				loopRoute.Predicates[j] = &Predicate{Name: "True"}
+			}
+		}
+		loopRoute.Predicates = append(loopRoute.Predicates, &Predicate{
+			Name: "HeaderRegexp",
+			Args: []interface{}{"x-skipper-request-flags", fmt.Sprintf(`(^|,\s*)%s(\s*,|$)`, regexp.QuoteMeta(flag))},
+		})
+		loopRoute.Filters = append(preserveAnnotateFilters(loopRoute.Filters),
+			&Filter{
+				Name: "setResponseHeader",
+				Args: []interface{}{"x-skipper-response-flags", fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+			&Filter{
+				Name: "status",
+				Args: []interface{}{465},
+			},
+			&Filter{
+				Name: "inlineContent",
+				Args: []interface{}{fmt.Sprintf("routing-loop-detected in route %q", r.Id)},
+			},
+		)
+		loopRoutes = append(loopRoutes, loopRoute)
+	}
+
+	if nextRoutes == nil {
+		return routes
+	}
+
+	return append(nextRoutes, loopRoutes...)
 }
 
 var errMixedProtocols = errors.New("loadbalancer endpoints cannot have mixed protocols")

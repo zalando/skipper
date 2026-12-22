@@ -3,6 +3,7 @@ package routing
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -168,9 +169,7 @@ func mergeDefs(defsByClient map[DataClient]routeDefs) mergedDefs {
 	mergeByID := make(routeDefs)
 	for c, defs := range defsByClient {
 		clients[c] = struct{}{}
-		for id, def := range defs {
-			mergeByID[id] = def
-		}
+		maps.Copy(mergeByID, defs)
 	}
 
 	all := make([]*eskip.Route, 0, len(mergeByID))
@@ -618,9 +617,8 @@ func processRouteDefs(o *Options, defs []*eskip.Route) (routes []*Route, invalid
 			invalidErrors[def.Id] = err.Error()
 			o.Log.Errorf("failed to process route %s: %v", def.Id, err)
 
-			var defErr invalidDefinitionError
 			reason := "other"
-			if errors.As(err, &defErr) {
+			if defErr, ok := errors.AsType[invalidDefinitionError](err); ok {
 				reason = defErr.Code()
 			}
 

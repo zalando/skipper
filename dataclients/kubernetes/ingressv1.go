@@ -97,6 +97,18 @@ func convertPathRuleV1(
 	svcPort := prule.Backend.Service.Port
 	svcName := prule.Backend.Service.Name
 
+	if ic.isForwardBackend() {
+		r := &eskip.Route{
+			Id:          routeID(ns, name, host, prule.Path, svcName),
+			BackendType: eskip.ForwardBackend,
+			HostRegexps: hostRegexp,
+		}
+
+		setPathV1(pathMode, r, prule.PathType, prule.Path)
+		traffic.apply(r)
+		return r, nil
+	}
+
 	svc, err = state.getService(ns, svcName)
 	if err != nil {
 		ic.logger.Errorf("Failed to get service %s, %s", svcName, svcPort)
@@ -274,6 +286,10 @@ func (ing *ingress) addEndpointsRuleV1(ic *ingressContext, host string, prule *d
 		appendAnnotationFilters(ing.kubernetesEastWestRangeAnnotationFiltersAppend, meta.Annotations, endpointsRoute)
 	}
 
+	if endpointsRoute.BackendType == eskip.ForwardBackend {
+		endpointsRoute.Filters = preserveAnnotateFilters(endpointsRoute.Filters)
+	}
+
 	if ing.kubernetesEnableEastWest {
 		ewRoute := createEastWestRouteIng(ing.kubernetesEastWestDomain, meta.Name, meta.Namespace, endpointsRoute)
 		ewHost := fmt.Sprintf("%s.%s.%s", meta.Name, meta.Namespace, ing.kubernetesEastWestDomain)
@@ -387,6 +403,13 @@ func (ing *ingress) convertDefaultBackendV1(
 	)
 
 	dataclientZone := ic.zone
+
+	if ic.isForwardBackend() {
+		return &eskip.Route{
+			Id:          routeID(ns, name, "", "", ""),
+			BackendType: eskip.ForwardBackend,
+		}, true, nil
+	}
 
 	svc, err := state.getService(ns, svcName)
 	if err != nil {
