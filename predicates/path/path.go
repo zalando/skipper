@@ -80,7 +80,7 @@ func (*pathRegexpMatchSpec) Create(args []any) (routing.Predicate, error) {
 	if !ok {
 		return nil, predicates.ErrInvalidPredicateParameters
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := predicates.CompileRegexp(pattern)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (*rawUrlPathRegexpSpec) Create(args []any) (routing.Predicate, error) {
 	if !ok {
 		return nil, predicates.ErrInvalidPredicateParameters
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := predicates.CompileRegexp(pattern)
 	if err != nil {
 		return nil, err
 	}

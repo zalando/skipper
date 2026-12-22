@@ -12,6 +12,7 @@ import (
 	"github.com/dimfeld/httppath"
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/pathmux"
+	"github.com/zalando/skipper/predicates"
 )
 
 type leafRequestMatcher struct {
@@ -103,20 +104,14 @@ func (err *definitionError) Error() string {
 var freeWildcardRx = regexp.MustCompile("/[*][^/]*$")
 
 // compiles all rxs or fails
-func getCompiledRxs(compiled map[string]*regexp.Regexp, exps []string) ([]*regexp.Regexp, error) {
+func getCompiledRxs(exps []string) ([]*regexp.Regexp, error) {
 	rxs := make([]*regexp.Regexp, 0, len(exps))
 	for _, exp := range exps {
-		if rx, ok := compiled[exp]; ok {
-			rxs = append(rxs, rx)
-			continue
-		}
-
-		rx, err := regexp.Compile(exp)
+		rx, err := predicates.CompileRegexp(exp)
 		if err != nil {
 			return nil, err
 		}
 
-		compiled[exp] = rx
 		rxs = append(rxs, rx)
 	}
 
@@ -212,20 +207,13 @@ func normalizePath(r *Route) (string, error) {
 	return sb.String(), nil
 }
 
-// creates a new leaf matcher. preprocesses the
-// Host, PathRegexp, Header and HeaderRegexp
-// conditions.
-//
-// Using a set of regular expressions shared in
-// the current generation to preserve the
-// compiled instances.
-func newLeaf(r *Route, rxs map[string]*regexp.Regexp) (*leafMatcher, error) {
-	hostRxs, err := getCompiledRxs(rxs, r.HostRegexps)
+func newLeaf(r *Route) (*leafMatcher, error) {
+	hostRxs, err := getCompiledRxs(r.HostRegexps)
 	if err != nil {
 		return nil, err
 	}
 
-	pathRxs, err := getCompiledRxs(rxs, r.PathRegexps)
+	pathRxs, err := getCompiledRxs(r.PathRegexps)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +221,7 @@ func newLeaf(r *Route, rxs map[string]*regexp.Regexp) (*leafMatcher, error) {
 	headerExps := r.HeaderRegexps
 	allHeaderRxs := make(map[string][]*regexp.Regexp)
 	for k, exps := range headerExps {
-		headerRxs, err := getCompiledRxs(rxs, exps)
+		headerRxs, err := getCompiledRxs(exps)
 		if err != nil {
 			return nil, err
 		}
@@ -324,10 +312,9 @@ func newMatcher(rs []*Route, o MatchingOptions) (*matcher, []*definitionError) {
 	)
 
 	pathMatchers := make(map[string]*pathMatcher)
-	compiledRxs := make(map[string]*regexp.Regexp)
 
 	for i, r := range rs {
-		l, err := newLeaf(r, compiledRxs)
+		l, err := newLeaf(r)
 		if err != nil {
 			errors = append(errors, &definitionError{r.Id, i, err})
 			continue

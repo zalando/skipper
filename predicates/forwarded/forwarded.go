@@ -56,7 +56,7 @@ func (p *hostPredicateSpec) Create(args []any) (routing.Predicate, error) {
 		return nil, predicates.ErrInvalidPredicateParameters
 	}
 
-	re, err := regexp.Compile(value)
+	re, err := predicates.CompileRegexp(value)
 	if err != nil {
 		return nil, err
 	}
