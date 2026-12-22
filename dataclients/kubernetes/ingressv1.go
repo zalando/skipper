@@ -104,6 +104,7 @@ func convertPathRuleV1(
 			HostRegexps: hostRegexp,
 		}
 
+		setPathV1(pathMode, r, prule.PathType, prule.Path)
 		traffic.apply(r)
 		return r, nil
 	}

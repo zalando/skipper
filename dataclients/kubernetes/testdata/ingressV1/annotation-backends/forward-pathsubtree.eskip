@@ -1,0 +1,4 @@
+kube_default__myapp__example_test___foo__myapp:
+	PathSubtree("/foo")
+	&& Host("^(example[.]test[.]?(:[0-9]+)?)$")
+	-> <forward>;
