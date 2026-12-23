@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -56,42 +57,35 @@ func RemoteWatch(o *RemoteWatchOptions) (routing.DataClient, error) {
 	}
 	log.Infof("Watch routes url: %q", o.RemoteFile)
 
-	tempFilename, err := os.CreateTemp("", "routes")
-
+	tempFile, err := os.CreateTemp("", "routes")
 	if err != nil {
+		return nil, err
+	}
+	if err := tempFile.Close(); err != nil {
+		os.Remove(tempFile.Name())
 		return nil, err
 	}
 
 	dataClient := &remoteEskipFile{
 		once:       sync.Once{},
 		remotePath: o.RemoteFile,
-		localPath:  tempFilename.Name(),
+		localPath:  tempFile.Name(),
 		threshold:  o.Threshold,
 		verbose:    o.Verbose,
 		http:       net.NewClient(net.Options{Timeout: o.HTTPTimeout}),
 	}
 
 	if o.FailOnStartup {
-		err = dataClient.DownloadRemoteFile()
-
-		if err != nil {
+		if err := dataClient.DownloadRemoteFile(); err != nil {
 			dataClient.http.Close()
+			os.Remove(dataClient.localPath)
 			return nil, err
 		}
 	} else {
-		f, err := os.OpenFile(tempFilename.Name(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
-		if err == nil {
-			err = f.Close()
-		}
-
-		if err != nil {
-			dataClient.http.Close()
-			return nil, err
-		}
 		dataClient.preloaded = true
 	}
 
-	dataClient.eskipFileClient = Watch(tempFilename.Name())
+	dataClient.eskipFileClient = Watch(dataClient.localPath)
 
 	return dataClient, nil
 }
@@ -173,17 +167,25 @@ func (client *remoteEskipFile) DownloadRemoteFile() error {
 	}
 	defer resp.Body.Close()
 
-	outFile, err := os.OpenFile(client.localPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	outFile, err := os.CreateTemp(filepath.Dir(client.localPath), "routes")
 	if err != nil {
 		return err
 	}
 
+	// A 304 on recovery will reload the file for the previous ETag.
 	if _, err = io.Copy(outFile, resp.Body); err != nil {
 		_ = outFile.Close()
+		os.Remove(outFile.Name())
 		return err
 	}
 
 	if err := outFile.Close(); err != nil {
+		os.Remove(outFile.Name())
+		return err
+	}
+
+	if err := os.Rename(outFile.Name(), client.localPath); err != nil {
+		os.Remove(outFile.Name())
 		return err
 	}
 
