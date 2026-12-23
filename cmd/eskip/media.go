@@ -86,69 +86,44 @@ func validateSelectRead(media []*medium) (a cmdArgs, err error) {
 	return
 }
 
-// validate media from args, and check if input was specified.
-func validateSelectWrite(media []*medium) (a cmdArgs, err error) {
-	if len(media) == 0 {
-		err = errMissingInput
-		return
-	}
-
-	if len(media) > 2 {
-		err = errTooManyInputs
-		return
-	}
-
-	for _, m := range media {
-		switch media[0].typ {
-		case inlineIds, patchPrepend, patchPrependFile, patchAppend, patchAppendFile:
-			err = errInvalidInputType
-			return
-		}
-
-		if m.typ == etcd || m.typ == innkeeper {
-			a.out = m
-		} else {
-			a.in = m
-		}
-	}
-
-	if a.in == nil {
-		err = errMissingInput
-	}
-
-	return
+func validateSelectWrite(media []*medium) (cmdArgs, error) {
+	return selectWriteMedia(media, false)
 }
 
-func validateSelectDelete(media []*medium) (a cmdArgs, err error) {
-	if len(media) == 0 {
-		err = errMissingInput
-		return
-	}
+func validateSelectDelete(media []*medium) (cmdArgs, error) {
+	return selectWriteMedia(media, true)
+}
 
+func selectWriteMedia(media []*medium, allowIDs bool) (a cmdArgs, err error) {
 	if len(media) > 2 {
-		err = errTooManyInputs
-		return
+		return cmdArgs{}, errTooManyInputs
 	}
 
 	for _, m := range media {
-		switch media[0].typ {
-		case patchPrepend, patchPrependFile, patchAppend, patchAppendFile:
-			err = errInvalidInputType
-			return
-		}
-
-		if m.typ == etcd || m.typ == innkeeper {
+		switch m.typ {
+		case etcd, innkeeper:
+			if a.out != nil {
+				return cmdArgs{}, errTooManyInputs
+			}
 			a.out = m
-		} else {
+		case stdin, file, inline, inlineIds:
+			if m.typ == inlineIds && !allowIDs {
+				return cmdArgs{}, errInvalidInputType
+			}
+			if a.in != nil {
+				return cmdArgs{}, errTooManyInputs
+			}
 			a.in = m
+		default:
+			return cmdArgs{}, errInvalidInputType
 		}
 	}
 
 	if a.in == nil {
-		err = errMissingInput
+		return cmdArgs{}, errMissingInput
 	}
 
-	return
+	return a, nil
 }
 
 func validateSelectPatch(media []*medium) (a cmdArgs, err error) {

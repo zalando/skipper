@@ -228,3 +228,67 @@ func TestValidateSelectMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateSelectWriteDelete(t *testing.T) {
+	allTypes := []mediaType{
+		stdin,
+		file,
+		etcd,
+		innkeeper,
+		inline,
+		inlineIds,
+		patchPrepend,
+		patchPrependFile,
+		patchAppend,
+		patchAppendFile,
+	}
+
+	isOutput := func(mt mediaType) bool {
+		return mt == etcd || mt == innkeeper
+	}
+
+	isInvalid := func(cmd command, mt mediaType) bool {
+		switch mt {
+		case patchPrepend, patchPrependFile, patchAppend, patchAppendFile:
+			return true
+		case inlineIds:
+			return cmd != delete
+		default:
+			return false
+		}
+	}
+
+	for _, cmd := range []command{upsert, reset, delete} {
+		for _, t0 := range allTypes {
+			for _, t1 := range allTypes {
+				m0, m1 := &medium{typ: t0}, &medium{typ: t1}
+				got, err := validateSelectMedia(cmd, []*medium{m0, m1})
+
+				switch {
+				case isInvalid(cmd, t0) || isInvalid(cmd, t1):
+					if err != errInvalidInputType {
+						t.Errorf("cmd=%s media=[%d,%d]: got err=%v, want %v", cmd, t0, t1, err, errInvalidInputType)
+					}
+				case isOutput(t0) == isOutput(t1):
+					if err != errTooManyInputs {
+						t.Errorf("cmd=%s media=[%d,%d]: got err=%v, want %v", cmd, t0, t1, err, errTooManyInputs)
+					}
+				default:
+					if err != nil {
+						t.Errorf("cmd=%s media=[%d,%d]: unexpected error: %v", cmd, t0, t1, err)
+						continue
+					}
+
+					wantIn, wantOut := m0, m1
+					if isOutput(t0) {
+						wantIn, wantOut = m1, m0
+					}
+
+					if got.in != wantIn || got.out != wantOut {
+						t.Errorf("cmd=%s media=[%d,%d]: got in=%v out=%v, want in=%v out=%v", cmd, t0, t1, got.in, got.out, wantIn, wantOut)
+					}
+				}
+			}
+		}
+	}
+}
