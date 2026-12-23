@@ -3,6 +3,8 @@ package net_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,5 +126,49 @@ func TestConnManager(t *testing.T) {
 			assert.Equal(t, int64(1), counters["lb-conn-closed"])
 			assert.Equal(t, int64(1), counters["lb-conn-closed.keepalive"])
 		})
+	})
+}
+
+func TestConnManagerHTTP2(t *testing.T) {
+	const requests = 16
+	const limit = 8
+
+	var started atomic.Int32
+	ready := make(chan struct{})
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if started.Add(1) == requests {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-r.Context().Done():
+		}
+	}))
+	ts.EnableHTTP2 = true
+	m := &metricstest.MockMetrics{}
+	cm := &snet.ConnManager{Metrics: m, KeepaliveRequests: limit}
+	cm.Configure(ts.Config)
+	ts.StartTLS()
+	defer ts.Close()
+
+	client := ts.Client()
+	client.Timeout = 10 * time.Second
+	client.Transport.(*http.Transport).MaxConnsPerHost = 1
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			resp, err := client.Get(ts.URL)
+			if assert.NoError(t, err) {
+				resp.Body.Close()
+				assert.Equal(t, 2, resp.ProtoMajor)
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
+
+	m.WithCounters(func(counters map[string]int64) {
+		assert.Equal(t, int64(1), counters["lb-conn-new"])
+		assert.Equal(t, int64(requests-limit+1), counters["lb-conn-closed.keepalive-requests"])
 	})
 }
