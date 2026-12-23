@@ -398,6 +398,20 @@ that you use to mix mTLS routes with non-mTLS routes:
 - [`TLSClientSanIP()`](../reference/predicates.md#tlsclientsanip)
 - [`TLSClientSandURI()`](../reference/predicates.md#tlsclientsanuri)
 
+### JA4 TLS Fingerprinting
+
+Skipper can compute [JA4](https://github.com/FoxIO-LLC/ja4) TLS fingerprints from the initial `ClientHello` 
+record on incoming TLS connections accepted by its listener. The fingerprint is captured once non-destructively 
+before `crypto/tls` processes the handshake and cached on the connection using an `atomic.Pointer[string]`.
+
+No additional CLI flags are required—the listener wrapper and `ConnContext` propagation are enabled automatically 
+when serving TLS. You can use the fingerprint in routes with the [`JA4` predicate](../reference/predicates.md#ja4) 
+and the [`ja4Fingerprint` filter](../reference/filters.md#ja4fingerprint) (for example, to expose it in `StateBag` 
+for rate limiting or logging).
+
+Note: Because fingerprinting operates on the raw `ClientHello`, plain HTTP connections or connections where the 
+TLS handshake cannot be parsed produce an empty fingerprint.
+
 ### OAuth2 Tokeninfo
 
 OAuth2 filters integrate with external services and have their own

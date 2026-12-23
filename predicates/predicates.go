@@ -65,4 +65,5 @@ const (
 	TLSClientSanCIDRName      = "TLSClientSanCIDR"
 	TLSClientSanIPName        = "TLSClientSanIP"
 	TLSClientSanURIName       = "TLSClientSanURI"
+	JA4Name                   = "JA4"
 )
