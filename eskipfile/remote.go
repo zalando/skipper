@@ -57,35 +57,43 @@ func RemoteWatch(o *RemoteWatchOptions) (routing.DataClient, error) {
 	}
 	log.Infof("Watch routes url: %q", o.RemoteFile)
 
-	tempFile, err := os.CreateTemp("", "routes")
+	tempFilename, err := os.CreateTemp("", "routes")
+
 	if err != nil {
 		return nil, err
 	}
-	if err := tempFile.Close(); err != nil {
-		os.Remove(tempFile.Name())
-		return nil, err
-	}
+	_ = tempFilename.Close()
 
 	dataClient := &remoteEskipFile{
 		once:       sync.Once{},
 		remotePath: o.RemoteFile,
-		localPath:  tempFile.Name(),
+		localPath:  tempFilename.Name(),
 		threshold:  o.Threshold,
 		verbose:    o.Verbose,
 		http:       net.NewClient(net.Options{Timeout: o.HTTPTimeout}),
 	}
 
 	if o.FailOnStartup {
-		if err := dataClient.DownloadRemoteFile(); err != nil {
+		err = dataClient.DownloadRemoteFile()
+
+		if err != nil {
 			dataClient.http.Close()
-			os.Remove(dataClient.localPath)
 			return nil, err
 		}
 	} else {
+		f, err := os.OpenFile(tempFilename.Name(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+		if err == nil {
+			err = f.Close()
+		}
+
+		if err != nil {
+			dataClient.http.Close()
+			return nil, err
+		}
 		dataClient.preloaded = true
 	}
 
-	dataClient.eskipFileClient = Watch(dataClient.localPath)
+	dataClient.eskipFileClient = Watch(tempFilename.Name())
 
 	return dataClient, nil
 }
