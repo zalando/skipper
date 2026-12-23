@@ -178,6 +178,8 @@ func defaultConfig(with func(*Config)) *Config {
 		ForwardedHeadersList:                    commaListFlag(),
 		ForwardedHeadersExcludeCIDRList:         commaListFlag(),
 		ClusterRatelimitMaxGroupShards:          1,
+		NormalizePath:                           true,
+		PathPatch:                               net.PathPatch{Enabled: true},
 		ValidateQuery:                           true,
 		ValidateQueryLog:                        true,
 		LetsencryptDomains:                      commaListFlag(),
@@ -226,6 +228,7 @@ func TestToOptions(t *testing.T) {
 			RemoteTrailingDot: true,
 		}
 		c.RefusePayload = append(c.RefusePayload, "refuse")
+		c.NormalizePath = true
 		c.ValidateQuery = true
 		c.ValidateQueryLog = true
 
@@ -992,9 +995,9 @@ func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
 		wantLogNonNil bool
 	}{
 		{
-			name:          "defaults are false",
+			name:          "defaults are true",
 			args:          []string{"skipper"},
-			wantEnabled:   false,
+			wantEnabled:   true,
 			wantLogNonNil: false,
 		},
 		{
@@ -1008,6 +1011,12 @@ func TestNormalizePathFlags_ParseAndToOptions(t *testing.T) {
 			args:          []string{"skipper", "-normalize-path", "-normalize-path-log"},
 			wantEnabled:   true,
 			wantLogNonNil: true,
+		},
+		{
+			name:          "normalize-path disabled",
+			args:          []string{"skipper", "-normalize-path=false"},
+			wantEnabled:   false,
+			wantLogNonNil: false,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
