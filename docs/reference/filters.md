@@ -4253,24 +4253,39 @@ RFC mode accepts an optional single argument: a comma-separated list of request
 header names to fold into the cache key (see `keyHeaders` below). This is the
 recommended way to use RFC mode on authenticated routes.
 
-**Force mode** (3–5 arguments): operator TTL is authoritative; upstream
+**Force mode** (2–4 arguments): operator TTL is authoritative; upstream
 `Cache-Control` freshness directives are ignored. Semantic blockers (`no-store`,
 `private`) are respected in RFC mode but ignored in force mode.
 
-Stale-while-revalidate (SWR): a stale entry within the SWR window is served
-immediately while a background fetch refreshes the entry. Concurrent cold-miss
-requests for the same key are coalesced into a single upstream fetch when it's
-safe to share the result; see "Coalescing safety" below for when it isn't. The
-SWR window's source depends on the mode: in force mode it's the
-operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
-own [`stale-while-revalidate`](https://www.rfc-editor.org/rfc/rfc5861#section-3)
-`Cache-Control` directive — if the upstream never sends that directive, RFC-mode
-entries have no SWR window and simply expire at TTL. The background fetch is
-dispatched directly to the route's backend when possible (force mode with a
-static backend), otherwise it loops back through skipper's own listener; see
-`cache.reval_backend_dispatch` in the
-[operation guide](../operation/operation.md#cache) for the observability
-difference between the two.
+**Coalescing.** Concurrent `GET` requests for the same key do not all reach the
+backend. On a cold miss the first request (the leader) is forwarded by the
+proxy like any other request, with the filters written after `cache()` applied,
+and the other requests wait for it, at most 5 seconds and never longer than
+their own request lasts, and then read the cache. A waiting request never
+receives the leader's response itself, so responses are never shared between
+callers, only through the cache entry that the normal storage rules allow. If
+no entry appears (the leader failed or disconnected, or the response is not
+cacheable) a waiting request becomes the next leader, up to three times, and
+then goes to the backend on its own; responses that are not cacheable
+(`Vary: *`, `no-store` and `private` in RFC mode, `Authorization` without
+`public`) therefore do not queue requests behind each other. The leader's
+`If-None-Match` and `If-Modified-Since` request headers are removed, so that a
+client's conditional request cannot turn the response that is stored for
+everybody into a `304`.
+
+**Expiry.** An expired entry is a miss: there is no stale-while-revalidate and no
+background refresh. The first request after expiry (the leader) is forwarded by the
+proxy and stores the new response; concurrent requests wait for it as described above.
+If the wait runs out (5 seconds by default) and the expired copy is still stored, the
+waiting request is served that copy with `X-Cache-Status: STALE` and an `Age` header,
+otherwise it goes to the backend itself. A response that forbids serving stale
+(`must-revalidate`, `proxy-revalidate`, `no-cache`, `s-maxage`) is never served this
+way. With a healthy origin nobody is served stale: waiting requests get the leader's
+fresh result.
+
+Proxy errors (backend not reachable, backend timeout, open circuit breaker)
+are never stored, and a request waiting for the failed leader takes over as
+described above.
 
 Only `GET` and `HEAD` requests are served from the cache and only `GET`
 responses are stored; other methods bypass the cache.
@@ -4281,16 +4296,21 @@ Parameters:
 
 * `keyHeaders` – optional; comma-separated request header names folded into the
   cache key for per-header isolation (string, e.g. `"Authorization,X-Tenant-ID"`).
-  Valid in both RFC mode (as the single argument) and force mode (as the 5th
+  Valid in both RFC mode (as the single argument) and force mode (as the 4th
   argument).
 
-Force-mode-only parameters (3–5 arguments):
+Force-mode-only parameters (2–4 arguments):
 
 * `ttl` – freshness duration for 200 responses (string, e.g. `"5m"`)
 * `errorTTL` – freshness duration for 404/5xx responses (string)
-* `swrWindow` – stale-while-revalidate window after TTL expires (string)
-* `staleIfError` – optional; how long a stale entry may be served on upstream
-  5xx (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861))
+* `staleIfError` – optional; how long an expired entry is kept and may be served
+  when the upstream fails with a 5xx, and to a request whose wait for the
+  refresh ran out (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)).
+  Without it an expired entry is not kept, so there is no stale fallback.
+
+The `swrWindow` argument that used to be the third one was removed, so
+`keyHeaders` moved from the fifth to the fourth position. A route written for the
+old signature fails to load with an error that names the new one.
 
 Examples:
 
@@ -4300,22 +4320,22 @@ RFC mode — upstream `Cache-Control` is authoritative:
 -> cache() -> "https://cdn.example.org"
 ```
 
-Force mode — 5 minute TTL, 15 second error TTL, 30 second SWR window:
+Force mode — 5 minute TTL, 15 second error TTL:
 
 ```
--> cache("5m", "15s", "30s") -> "https://cdn.example.org"
+-> cache("5m", "15s") -> "https://cdn.example.org"
 ```
 
 Force mode with stale-if-error fallback:
 
 ```
--> cache("5m", "15s", "30s", "60s") -> "https://cdn.example.org"
+-> cache("5m", "15s", "60s") -> "https://cdn.example.org"
 ```
 
 Force mode with per-tenant cache key isolation:
 
 ```
--> cache("5m", "15s", "30s", "0s", "X-Tenant-ID") -> "https://cdn.example.org"
+-> cache("5m", "15s", "0s", "X-Tenant-ID") -> "https://cdn.example.org"
 ```
 
 RFC mode with per-user cache key isolation:
@@ -4353,7 +4373,7 @@ matching the same key. It has no awareness of other filters in the chain.
   cookies** — those responses will be served to other users.
 * **`Authorization` is not in the key by default.** Responses are stored and
   served without regard to caller identity. To isolate per-user responses, use
-  `cache("Authorization")` in RFC mode, or add `Authorization` to the 5-arg
+  `cache("Authorization")` in RFC mode, or add `Authorization` to the 4-arg
   `keyHeaders` form in force mode; without it, a response stored for one user
   will be served to all others on the same path. Note: if the request carries
   an `Authorization` header and the upstream does not respond with
@@ -4364,24 +4384,7 @@ matching the same key. It has no awareness of other filters in the chain.
   want authenticated responses cached.
 * **`Cache-Control: private` is ignored in force mode.** Audit the upstream
   response before enabling force mode on any authenticated route.
-* **Coalescing safety.** Concurrent cold-miss requests to the same key share a
-  single upstream fetch only when it's safe to reuse: safe means the response
-  is one `storeDecision` would also persist for later requests — not just the
-  `private`/`no-store`/`Authorization` cases named above, but any response
-  that isn't storeable for any reason (e.g. no explicit freshness directive
-  and nothing to derive a heuristic TTL from). A request may still reuse an
-  unsafe response if its identity is already proven to match: either
-  `keyHeaders` puts every request on this key under the same values (only as
-  reliable as the operator's own `keyHeaders` choice — a header left out of
-  it isn't covered), or the response's own `Vary` header names a dimension
-  both requests match on exactly. Otherwise each request fetches
-  independently, and independent fetches aren't coalesced with each other
-  either — so "coalesced into a single upstream fetch" (above) is not an
-  absolute guarantee: a burst of N concurrent requests that all turn out
-  unsafe to share can produce up to N fetches for the same key, not just one
-  extra.
 
 !!! note
-    `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): stale entries
-    stored under `s-maxage` are never served without revalidation, regardless of
-    the SWR window.
+    `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): expired entries
+    stored under `s-maxage` are never served stale.
