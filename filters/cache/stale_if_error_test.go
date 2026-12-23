@@ -15,8 +15,8 @@ import (
 )
 
 // Stale-if-error on the proxy path. The entry is expired (an expired entry is a
-// miss), the cache() swr argument is the minimum (it is ignored), and the stale-if-error window is 10m.
-const sieArgs = `cache("200ms", "5s", "1ms", "10m")`
+// miss) and the stale-if-error window is 10m.
+const sieArgs = `cache("200ms", "5s", "10m")`
 
 // sieOrigin answers "good" (public, max-age=60) while healthy is true and with
 // status after delay otherwise.
@@ -66,9 +66,9 @@ func TestFlight_F_StaleIfError_ProxyPath(t *testing.T) {
 	e.requireNoOpenFlights(t)
 }
 
-// Main case, the swr argument is ignored: every refresh attempt that fails is answered with
+// Main case: every refresh attempt that fails is answered with
 // the stored copy.
-func TestFlight_F_StaleIfError_BeyondSWR(t *testing.T) {
+func TestFlight_F_StaleIfError_ExpiredEntry(t *testing.T) {
 	var healthy atomic.Bool
 	healthy.Store(true)
 	o, _ := sieOrigin(t, &healthy, http.StatusServiceUnavailable, 0)
@@ -88,7 +88,7 @@ func TestFlight_F_StaleIfError_WindowExpired(t *testing.T) {
 	var healthy atomic.Bool
 	healthy.Store(true)
 	o, _ := sieOrigin(t, &healthy, http.StatusServiceUnavailable, 0)
-	e := newFlightProxy(t, Options{}, nil, fmt.Sprintf(`r: * -> cache("100ms", "5s", "1ms", "200ms") -> "%s";`, o.URL))
+	e := newFlightProxy(t, Options{}, nil, fmt.Sprintf(`r: * -> cache("100ms", "5s", "200ms") -> "%s";`, o.URL))
 	flightGet(&http.Client{}, e.proxy.URL+"/s")
 	time.Sleep(600 * time.Millisecond) // past TTL + stale-if-error
 	healthy.Store(false)
@@ -215,7 +215,7 @@ func TestFlight_F_StaleIfError_StoredErrorNotServed(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		fmt.Fprintf(w, "e%d", n)
 	})
-	e := newFlightProxy(t, Options{}, nil, fmt.Sprintf(`r: * -> cache("200ms", "100ms", "1ms", "10m") -> "%s";`, o.URL))
+	e := newFlightProxy(t, Options{}, nil, fmt.Sprintf(`r: * -> cache("200ms", "100ms", "10m") -> "%s";`, o.URL))
 	flightGet(&http.Client{}, e.proxy.URL+"/s")
 	time.Sleep(250 * time.Millisecond)
 	if r := flightGet(&http.Client{}, e.proxy.URL+"/s"); r.status != 503 || r.body != "e2" {
