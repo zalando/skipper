@@ -70,7 +70,6 @@ type Options struct {
 type filterCacheKey struct {
 	ttl          time.Duration
 	errorTTL     time.Duration
-	swrWindow    time.Duration
 	staleIfError time.Duration
 	keyHeaders   string // canonical: sorted, comma-joined
 	rfcMode      bool
@@ -180,23 +179,23 @@ func (s *cacheSpec) Close() error {
 func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 	// Valid arg counts:
 	//   0, 1           → RFC mode: cache() or cache(keyHeaders)
-	//   3, 4, 5        → force mode: ttl, errorTTL, swrWindow[, staleIfError[, keyHeaders]]
+	//   2, 3, 4        → force mode: ttl, errorTTL[, staleIfError[, keyHeaders]]
 	var (
-		rfcMode                          bool
-		ttl, errorTTL, swr, staleIfError time.Duration
-		keyHeaders                       []string
-		err                              error
+		rfcMode                     bool
+		ttl, errorTTL, staleIfError time.Duration
+		keyHeaders                  []string
+		err                         error
 	)
 	switch {
 	case len(args) <= 1:
 		rfcMode = true
 		keyHeaders, err = parseRFCModeArgs(args)
-	case len(args) >= 3 && len(args) <= 5:
+	case len(args) >= 2 && len(args) <= 4:
 		var fc forceModeConfig
 		fc, err = parseForceModeArgs(args)
-		ttl, errorTTL, swr, staleIfError, keyHeaders = fc.ttl, fc.errorTTL, fc.swr, fc.staleIfError, fc.keyHeaders
+		ttl, errorTTL, staleIfError, keyHeaders = fc.ttl, fc.errorTTL, fc.staleIfError, fc.keyHeaders
 	default:
-		err = fmt.Errorf("cache: expected 0, 1, or 3-5 args (RFC: [keyHeaders]; force: ttl, errorTTL, swrWindow[, staleIfError[, keyHeaders]]), got %d: %w", len(args), filters.ErrInvalidFilterParameters)
+		err = fmt.Errorf("cache: expected 0, 1, or 2-4 args (RFC: [keyHeaders]; force: ttl, errorTTL[, staleIfError[, keyHeaders]]), got %d: %w%s", len(args), filters.ErrInvalidFilterParameters, swrWindowRemovedHint)
 	}
 	if err != nil {
 		return nil, err
@@ -206,7 +205,6 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 	fk := filterCacheKey{
 		ttl:          ttl,
 		errorTTL:     errorTTL,
-		swrWindow:    swr,
 		staleIfError: staleIfError,
 		keyHeaders:   strings.Join(keyHeaders, ","),
 		rfcMode:      rfcMode,
@@ -224,7 +222,6 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 		listenAddr:   s.listenAddr,
 		ttl:          ttl,
 		errorTTL:     errorTTL,
-		swrWindow:    swr,
 		staleIfError: staleIfError,
 		rfcMode:      rfcMode,
 		metrics:      s.metrics,
@@ -236,10 +233,6 @@ func (s *cacheSpec) CreateFilter(args []any) (filters.Filter, error) {
 
 	cf.fetch = s.client.Do
 	s.filters[fk] = cf
-	if swr != 0 {
-		// Once per distinct filter configuration: instances are shared via s.filters.
-		log.Warnf("cache: the swrWindow argument (%v) is deprecated and no longer enables stale-while-revalidate; an expired entry is a miss. It only extends how long the expired copy is kept for followers whose wait timed out", swr)
-	}
 	return cf, nil
 }
 
@@ -259,12 +252,16 @@ func parseRFCModeArgs(args []any) ([]string, error) {
 
 // forceModeConfig holds the parsed arguments for force mode.
 type forceModeConfig struct {
-	ttl, errorTTL, swr, staleIfError time.Duration
-	keyHeaders                       []string
+	ttl, errorTTL, staleIfError time.Duration
+	keyHeaders                  []string
 }
 
-// parseForceModeArgs handles cache(ttl, errorTTL, swrWindow[, staleIfError[, keyHeaders]])
-// — 3 to 5 arguments. Force mode: operator-supplied values are authoritative;
+// swrWindowRemovedHint explains the force-mode signature change. The
+// swrWindow argument that used to be the third one was removed.
+const swrWindowRemovedHint = ": the swrWindow argument was removed, force mode is now cache(ttl, errorTTL[, staleIfError[, keyHeaders]])"
+
+// parseForceModeArgs handles cache(ttl, errorTTL[, staleIfError[, keyHeaders]])
+// — 2 to 4 arguments. Force mode: operator-supplied values are authoritative;
 // upstream Cache-Control freshness directives are ignored.
 func parseForceModeArgs(args []any) (c forceModeConfig, err error) {
 	c.ttl, err = toDuration(args[0])
@@ -277,28 +274,23 @@ func parseForceModeArgs(args []any) (c forceModeConfig, err error) {
 		return forceModeConfig{}, fmt.Errorf("cache: arg 1 (errorTTL): %v: %w", err, filters.ErrInvalidFilterParameters)
 	}
 
-	// swrWindow is deprecated: "0s" means unused and is valid (see the
-	// deprecation warning, which is only logged for non-zero values).
-	c.swr, err = toDurationAllowZero(args[2])
-	if err != nil {
-		return forceModeConfig{}, fmt.Errorf("cache: arg 2 (swrWindow): %v: %w", err, filters.ErrInvalidFilterParameters)
+	if len(args) >= 3 {
+		c.staleIfError, err = toDurationAllowZero(args[2])
+		if err != nil {
+			return forceModeConfig{}, fmt.Errorf("cache: arg 2 (staleIfError): %v: %w", err, filters.ErrInvalidFilterParameters)
+		}
 	}
 
-	if len(args) >= 4 {
+	if len(args) == 4 {
 		raw, ok := args[3].(string)
 		if !ok {
-			return forceModeConfig{}, fmt.Errorf("cache: arg 3 (staleIfError): expected string, got %T: %w", args[3], filters.ErrInvalidFilterParameters)
+			return forceModeConfig{}, fmt.Errorf("cache: arg 3 (keyHeaders): expected string, got %T: %w", args[3], filters.ErrInvalidFilterParameters)
 		}
-		c.staleIfError, err = time.ParseDuration(raw)
-		if err != nil {
-			return forceModeConfig{}, fmt.Errorf("cache: arg 3 (staleIfError): %v: %w", err, filters.ErrInvalidFilterParameters)
-		}
-	}
-
-	if len(args) == 5 {
-		raw, ok := args[4].(string)
-		if !ok {
-			return forceModeConfig{}, fmt.Errorf("cache: arg 4 (keyHeaders): expected string, got %T: %w", args[4], filters.ErrInvalidFilterParameters)
+		// In the old form the fourth argument was staleIfError. A duration is
+		// not a header name, so this is a route written for the old
+		// signature: refuse it rather than use its values shifted by one.
+		if _, err := time.ParseDuration(raw); err == nil {
+			return forceModeConfig{}, fmt.Errorf("cache: arg 3 (keyHeaders): %q is a duration: %w%s", raw, filters.ErrInvalidFilterParameters, swrWindowRemovedHint)
 		}
 		c.keyHeaders = canonicalKeyHeaders(raw)
 	}
@@ -377,12 +369,11 @@ type cacheFilter struct {
 	listenAddr   string
 	ttl          time.Duration
 	errorTTL     time.Duration
-	swrWindow    time.Duration
 	staleIfError time.Duration
 	keyHeaders   []string // request headers folded into the base cache key
 
 	// rfcMode true: upstream Cache-Control is authoritative (cache()).
-	// false: operator ttl/errorTTL/swrWindow are authoritative (force mode).
+	// false: operator ttl/errorTTL are authoritative (force mode).
 	rfcMode   bool
 	revalSF   singleflight.Group // coalesces concurrent background revalidations per key
 	revalJobs chan revalJob      // shared background revalidation queue from cacheSpec
@@ -1042,8 +1033,8 @@ func (f *cacheFilter) resolveTTL(statusCode int, header http.Header, directives 
 
 // resolveSWR decides the stale-while-revalidate window for a stored entry.
 //
-// Force mode (rfcMode==false): operator swrWindow is authoritative, matching
-// resolveTTL's force-mode behavior.
+// Force mode (rfcMode==false): there is no window. An expired entry is a miss
+// and is kept only for staleIfError.
 //
 // RFC mode (rfcMode==true): honors the response's stale-while-revalidate
 // directive (RFC 5861 §3) when present; otherwise there is no SWR window.
@@ -1052,7 +1043,7 @@ func (f *cacheFilter) resolveSWR(statusCode int, directives cacheDirectives) tim
 		return 0
 	}
 	if !f.rfcMode {
-		return f.swrWindow
+		return 0
 	}
 	if directives.staleWhileRevalidate >= 0 {
 		return time.Duration(directives.staleWhileRevalidate) * time.Second

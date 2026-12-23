@@ -14,6 +14,7 @@
 //
 // An expired entry is a miss, there is no stale-while-revalidate: the first
 // request refreshes it and the others wait for it. A request whose wait ran out
-// is served the expired copy, labelled STALE, if it is still stored. The third
-// (swrWindow) argument of cache() is deprecated and ignored.
+// is served the expired copy, labelled STALE, if it is still stored. In force
+// mode an expired entry is kept for staleIfError, and cache() takes no
+// swrWindow argument: cache(ttl, errorTTL[, staleIfError[, keyHeaders]]).
 package cache

@@ -4253,7 +4253,7 @@ RFC mode accepts an optional single argument: a comma-separated list of request
 header names to fold into the cache key (see `keyHeaders` below). This is the
 recommended way to use RFC mode on authenticated routes.
 
-**Force mode** (3–5 arguments): operator TTL is authoritative; upstream
+**Force mode** (2–4 arguments): operator TTL is authoritative; upstream
 `Cache-Control` freshness directives are ignored. Semantic blockers (`no-store`,
 `private`) are respected in RFC mode but ignored in force mode.
 
@@ -4296,16 +4296,21 @@ Parameters:
 
 * `keyHeaders` – optional; comma-separated request header names folded into the
   cache key for per-header isolation (string, e.g. `"Authorization,X-Tenant-ID"`).
-  Valid in both RFC mode (as the single argument) and force mode (as the 5th
+  Valid in both RFC mode (as the single argument) and force mode (as the 4th
   argument).
 
-Force-mode-only parameters (3–5 arguments):
+Force-mode-only parameters (2–4 arguments):
 
 * `ttl` – freshness duration for 200 responses (string, e.g. `"5m"`)
 * `errorTTL` – freshness duration for 404/5xx responses (string)
-* `swrWindow` – deprecated and ignored: it no longer enables stale-while-revalidate and Skipper logs a warning when it is not `0`. The argument stays for compatibility with existing routes; use `0s`. A non-zero value still extends how long the expired copy is kept in storage for the fallback above (like `staleIfError`) (string)
-* `staleIfError` – optional; how long a stale entry may be served on upstream
-  5xx (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861))
+* `staleIfError` – optional; how long an expired entry is kept and may be served
+  when the upstream fails with a 5xx, and to a request whose wait for the
+  refresh ran out (string, [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)).
+  Without it an expired entry is not kept, so there is no stale fallback.
+
+The `swrWindow` argument that used to be the third one was removed, so
+`keyHeaders` moved from the fifth to the fourth position. A route written for the
+old signature fails to load with an error that names the new one.
 
 Examples:
 
@@ -4315,22 +4320,22 @@ RFC mode — upstream `Cache-Control` is authoritative:
 -> cache() -> "https://cdn.example.org"
 ```
 
-Force mode — 5 minute TTL, 15 second error TTL (the third argument, `swrWindow`, is deprecated):
+Force mode — 5 minute TTL, 15 second error TTL:
 
 ```
--> cache("5m", "15s", "0s") -> "https://cdn.example.org"
+-> cache("5m", "15s") -> "https://cdn.example.org"
 ```
 
 Force mode with stale-if-error fallback:
 
 ```
--> cache("5m", "15s", "0s", "60s") -> "https://cdn.example.org"
+-> cache("5m", "15s", "60s") -> "https://cdn.example.org"
 ```
 
 Force mode with per-tenant cache key isolation:
 
 ```
--> cache("5m", "15s", "30s", "0s", "X-Tenant-ID") -> "https://cdn.example.org"
+-> cache("5m", "15s", "0s", "X-Tenant-ID") -> "https://cdn.example.org"
 ```
 
 RFC mode with per-user cache key isolation:
@@ -4368,7 +4373,7 @@ matching the same key. It has no awareness of other filters in the chain.
   cookies** — those responses will be served to other users.
 * **`Authorization` is not in the key by default.** Responses are stored and
   served without regard to caller identity. To isolate per-user responses, use
-  `cache("Authorization")` in RFC mode, or add `Authorization` to the 5-arg
+  `cache("Authorization")` in RFC mode, or add `Authorization` to the 4-arg
   `keyHeaders` form in force mode; without it, a response stored for one user
   will be served to all others on the same path. Note: if the request carries
   an `Authorization` header and the upstream does not respond with

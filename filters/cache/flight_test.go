@@ -144,7 +144,7 @@ func flightOK(body string) func(http.ResponseWriter, *http.Request, int64) {
 	}
 }
 
-const forceArgs = `cache("1m", "10s", "30s")`
+const forceArgs = `cache("1m", "10s")`
 
 // (a) coalescing.
 func TestFlight_A_Coalesce50(t *testing.T) {

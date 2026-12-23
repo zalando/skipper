@@ -28,8 +28,8 @@ func expiryOrigin(t *testing.T, delay time.Duration) (*httptest.Server, *atomic.
 
 const (
 	expiryTTL = 200 * time.Millisecond
-	// ttl 200ms, errorTTL, swr argument 30s (must be ignored), stale-if-error 30s (retention)
-	expiryArgsSWR = `cache("200ms", "10s", "30s", "30s")`
+	// ttl 200ms, errorTTL, stale-if-error 30s (retention)
+	expiryArgsSWR = `cache("200ms", "10s", "30s")`
 )
 
 func expiryPrime(t *testing.T, e *flightEnv, url string) {

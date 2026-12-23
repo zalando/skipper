@@ -21,17 +21,15 @@ import (
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/proxy/proxytest"
 
-	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/valkey-io/valkey-go"
 )
 
-func newTestFilterWithCleanup(t *testing.T, ttl, errorTTL, swrWindow time.Duration, extra ...time.Duration) (*cacheFilter, func()) {
+func newTestFilterWithCleanup(t *testing.T, ttl, errorTTL, _ time.Duration, extra ...time.Duration) (*cacheFilter, func()) {
 	t.Helper()
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
 	args := []any{
 		ttl.String(),
 		errorTTL.String(),
-		swrWindow.String(),
 	}
 	if len(extra) > 0 {
 		args = append(args, extra[0].String())
@@ -50,7 +48,7 @@ func newTestFilterWithCleanup(t *testing.T, ttl, errorTTL, swrWindow time.Durati
 }
 
 func newTestFilter(t *testing.T, ttl, errorTTL, swrWindow time.Duration, extra ...time.Duration) *cacheFilter {
-	cf, cleanup := newTestFilterWithCleanup(t, ttl, errorTTL, swrWindow, extra...)
+	cf, cleanup := newTestFilterWithCleanup(t, ttl, errorTTL, 0, extra...)
 	t.Cleanup(cleanup)
 	return cf
 }
@@ -158,7 +156,7 @@ func TestCacheFilter_MissAndHit(t *testing.T) {
 
 func TestCacheFilter_KeyIsolationByAuthToken(t *testing.T) {
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m", "0s", "Authorization"})
+	fi, err := spec.CreateFilter([]any{"1m", "15s", "0s", "Authorization"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +291,7 @@ func TestCreateFilter_InvalidArgs(t *testing.T) {
 		name string
 		args []any
 	}{
-		{"too few args", []any{"5m", "15s"}},
+		{"too many args", []any{"5m", "15s", "30s", "X-Tenant-ID", "extra"}},
 		{"bad ttl", []any{"bad", "15s", "30s"}},
 		{"zero ttl", []any{"0s", "15s", "30s"}},
 		{"non-string ttl", []any{300, "15s", "30s"}},
@@ -427,14 +425,14 @@ func TestCacheFilter_RequestOnlyIfCached_StaleWhileRevalidate_ServesStale(t *tes
 	url := newLocalBackend(t) + "/spaces/abc/entries/oic-swr"
 	synctest.Test(t, func(t *testing.T) {
 		// RFC 9111 §5.2.1.7: only-if-cached should return a stored response if it is
-		// "usable" — entries in the SWR window are still being served as stale to
-		// other clients, so they are usable and must not return 504.
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Minute)
+		// "usable". Entries in the response's stale-while-revalidate window (RFC
+		// mode) are usable and must not return 504.
+		f := newTestFilterRFC(t, 0, 0, 0)
 
 		// Populate cache.
 		ctx1 := newCtx("GET", url, "")
 		f.Request(ctx1)
-		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"cached"}`, "max-age=0")
+		ctx1.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"cached"}`, "max-age=0, stale-while-revalidate=60")
 		f.Response(ctx1)
 
 		// Advance past TTL (1ms) but stay within SWR window (1 minute).
@@ -486,7 +484,7 @@ func TestCacheFilter_AgeHeader_HIT(t *testing.T) {
 func TestCacheFilter_AgeHeader_STALE(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/age-stale"
 	synctest.Test(t, func(t *testing.T) {
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
+		f := newTestFilter(t, time.Millisecond, 15*time.Second, 0, time.Hour)
 
 		ctx1 := newCtx("GET", url, "")
 		f.Request(ctx1)
@@ -1112,7 +1110,7 @@ func TestCacheFilter_SharedStorage_RouteIsolation(t *testing.T) {
 
 	makeFilter := func(t *testing.T) *cacheFilter {
 		t.Helper()
-		f, err := spec.CreateFilter([]any{"5m", "15s", "30s"})
+		f, err := spec.CreateFilter([]any{"5m", "15s"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2101,9 +2099,9 @@ func TestCacheFilter_ConditionalRequest_INM_Precedence_Over_IMS(t *testing.T) {
 func TestCacheFilter_MaxStale_ExceedsWindow_Bypasses(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/max-stale-exceed"
 	synctest.Test(t, func(t *testing.T) {
-		// ttl=1ms, swrWindow=1h — entry expires immediately, SWR keeps it alive in storage.
+		// ttl=1ms, staleIfError=1h — entry expires immediately, staleIfError keeps it in storage.
 		// max-stale=0: even 2ms of staleness exceeds the 0s window → bypass (miss).
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
+		f := newTestFilter(t, time.Millisecond, 15*time.Second, 0, time.Hour)
 
 		ctx1 := newCtx("GET", url, "")
 		f.Request(ctx1)
@@ -2126,9 +2124,9 @@ func TestCacheFilter_MaxStale_ExceedsWindow_Bypasses(t *testing.T) {
 func TestCacheFilter_MaxStale_WithinWindow_ServesStale(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/max-stale-within"
 	synctest.Test(t, func(t *testing.T) {
-		// ttl=1ms, swrWindow=1h — entry is stale after 1ms, SWR keeps it.
+		// ttl=1ms, staleIfError=1h — entry is stale after 1ms, staleIfError keeps it.
 		// max-stale=1 (1000ms): 2ms stale < 1000ms window → serve stale.
-		f := newTestFilter(t, time.Millisecond, 15*time.Second, time.Hour)
+		f := newTestFilter(t, time.Millisecond, 15*time.Second, 0, time.Hour)
 
 		ctx1 := newCtx("GET", url, "")
 		f.Request(ctx1)
@@ -2410,10 +2408,11 @@ func TestCacheFilter_CreateFilter_RFCArgParsing(t *testing.T) {
 		{"0 args pure rfc mode", []any{}, true, 0, "", false},
 		{"1 arg rfc mode with keyHeaders", []any{"Authorization"}, true, 0, "Authorization", false},
 		{"1 arg rfc mode multiple keyHeaders", []any{"Authorization,X-Tenant-ID"}, true, 0, "Authorization,X-Tenant-Id", false},
-		{"3 args force mode", []any{"5m", "15s", "30s"}, false, 0, "", false},
-		{"4 args staleIfError", []any{"5m", "15s", "30s", "60s"}, false, 60 * time.Second, "", false},
-		{"5 args force mode with keyHeaders", []any{"5m", "15s", "30s", "0s", "Authorization"}, false, 0, "Authorization", false},
-		{"2 args invalid", []any{"5m", "15s"}, false, 0, "", true},
+		{"2 args force mode", []any{"5m", "15s"}, false, 0, "", false},
+		{"3 args staleIfError", []any{"5m", "15s", "60s"}, false, 60 * time.Second, "", false},
+		{"4 args force mode with keyHeaders", []any{"5m", "15s", "0s", "Authorization"}, false, 0, "Authorization", false},
+		{"5 args old signature", []any{"5m", "15s", "30s", "60s", "Authorization"}, false, 0, "", true},
+		{"4 args old signature", []any{"5m", "15s", "0s", "60s"}, false, 0, "", true},
 		{"6 args too many", []any{"5m", "15s", "30s", "60s", "Authorization", "extra"}, false, 0, "", true},
 	}
 
@@ -2486,7 +2485,7 @@ func TestCacheFilter_LRUBytesGaugeUpdatesWithoutEviction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
 		defer spec.(*cacheSpec).Close()
-		f, err := spec.CreateFilter([]any{"5m", "15s", "5m"})
+		f, err := spec.CreateFilter([]any{"5m", "15s"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2559,13 +2558,13 @@ func TestCacheSpec_FilterRegistry(t *testing.T) {
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 
 	// Same args — should return same *cacheFilter pointer (registry hit)
-	f1, err := spec.CreateFilter([]any{"5m", "15s", "30s"})
+	f1, err := spec.CreateFilter([]any{"5m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cf1 := f1.(*cacheFilter)
 
-	f2, err := spec.CreateFilter([]any{"5m", "15s", "30s"})
+	f2, err := spec.CreateFilter([]any{"5m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2576,7 +2575,7 @@ func TestCacheSpec_FilterRegistry(t *testing.T) {
 	}
 
 	// Different args — should return different *cacheFilter pointer
-	f3, err := spec.CreateFilter([]any{"10m", "15s", "30s"})
+	f3, err := spec.CreateFilter([]any{"10m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2587,13 +2586,13 @@ func TestCacheSpec_FilterRegistry(t *testing.T) {
 	}
 
 	// Different keyHeaders order should normalize to same instance
-	f4, err := spec.CreateFilter([]any{"5m", "15s", "30s", "60s", "X-Foo,X-Bar"})
+	f4, err := spec.CreateFilter([]any{"5m", "15s", "60s", "X-Foo,X-Bar"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cf4 := f4.(*cacheFilter)
 
-	f5, err := spec.CreateFilter([]any{"5m", "15s", "30s", "60s", "X-Bar,X-Foo"})
+	f5, err := spec.CreateFilter([]any{"5m", "15s", "60s", "X-Bar,X-Foo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2698,10 +2697,10 @@ func TestCacheFilter_LabeledMetrics_CacheResultMiss(t *testing.T) {
 }
 
 func TestCacheFilter_LabeledMetrics_CacheResultStale(t *testing.T) {
-	// newTestFilter is force mode: ttl/errorTTL/swrWindow are operator-set and
+	// newTestFilter is force mode: ttl/errorTTL are operator-set and
 	// upstream Cache-Control is ignored, so the fixture must use these directly
 	// rather than a Cache-Control max-age (which force mode does not consult).
-	f := newTestFilter(t, time.Second, 10*time.Second, 5*time.Second)
+	f := newTestFilter(t, time.Second, 10*time.Second, 0, 5*time.Second)
 	mockMetrics := &metricstest.MockMetrics{}
 	f.metrics = mockMetrics
 	rsp := upstreamResponseCC(http.StatusOK, "body", "")
@@ -2710,7 +2709,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultStale(t *testing.T) {
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
 	proxyMiss(f, ctx1)
 
-	time.Sleep(2 * time.Second) // past the 1s TTL, still within the 5s SWR window
+	time.Sleep(2 * time.Second) // past the 1s TTL, still within the 5s staleIfError retention
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
 	ctx2.FRequest.Header.Set("Cache-Control", "max-stale=60") // an expired entry is a miss unless the client accepts stale
@@ -2794,7 +2793,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 		Metrics:    mockMetrics,
 	})
 	defer spec.(*cacheSpec).Close()
-	created, err := spec.CreateFilter([]any{"5m", "10s", "1s"})
+	created, err := spec.CreateFilter([]any{"5m", "10s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2876,56 +2875,6 @@ func TestCreateFilter_InvalidArgs_ErrorTTL(t *testing.T) {
 	}
 }
 
-func TestCreateFilter_InvalidArgs_SWR(t *testing.T) {
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	cases := []struct {
-		name string
-		args []any
-	}{
-		{"bad swrWindow string", []any{"5m", "15s", "bad"}},
-		{"negative swrWindow", []any{"5m", "15s", "-1s"}},
-		{"non-string swrWindow", []any{"5m", "15s", 30}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := spec.CreateFilter(tc.args); err == nil {
-				t.Fatal("expected error for bad swrWindow arg")
-			}
-		})
-	}
-}
-
-// The swrWindow argument is deprecated; "0s" is the documented way to say
-// "unused" and must be accepted, ignored and not warned about.
-func TestCreateFilter_ZeroSWRWindowIsValid(t *testing.T) {
-	hook := logtest.NewGlobal()
-	defer hook.Reset()
-
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-
-	for _, args := range [][]any{
-		{"1m", "10s", "0s"},
-		{"1m", "10s", "0s", "30s"},
-		{"1m", "10s", "0s", "30s", "Authorization"},
-	} {
-		f, err := spec.CreateFilter(args)
-		if err != nil {
-			t.Fatalf("CreateFilter(%v): %v", args, err)
-		}
-		cf := f.(*cacheFilter)
-		if cf.swrWindow != 0 {
-			t.Fatalf("CreateFilter(%v): swrWindow = %v, want 0", args, cf.swrWindow)
-		}
-	}
-	for _, e := range hook.AllEntries() {
-		if strings.Contains(e.Message, "swrWindow") {
-			t.Fatalf("unexpected deprecation warning for zero swrWindow: %q", e.Message)
-		}
-	}
-}
-
 func TestCreateFilter_InvalidArgs_StaleIfError(t *testing.T) {
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
@@ -2933,8 +2882,9 @@ func TestCreateFilter_InvalidArgs_StaleIfError(t *testing.T) {
 		name string
 		args []any
 	}{
-		{"non-string staleIfError", []any{"5m", "15s", "30s", 60}},
-		{"bad staleIfError duration", []any{"5m", "15s", "30s", "notaduration"}},
+		{"non-string staleIfError", []any{"5m", "15s", 60}},
+		{"bad staleIfError duration", []any{"5m", "15s", "notaduration"}},
+		{"negative staleIfError", []any{"5m", "15s", "-1s"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2949,7 +2899,7 @@ func TestCreateFilter_InvalidArgs_KeyHeaders(t *testing.T) {
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090"})
 	t.Cleanup(func() { spec.(*cacheSpec).Close() })
 	// arg 4 (keyHeaders) must be a string
-	if _, err := spec.CreateFilter([]any{"5m", "15s", "30s", "60s", 42}); err == nil {
+	if _, err := spec.CreateFilter([]any{"5m", "15s", "60s", 42}); err == nil {
 		t.Fatal("expected error for non-string keyHeaders arg")
 	}
 }
@@ -3123,7 +3073,7 @@ func TestCacheFilter_HEAD_Freshen_BodyHeaderSkipped(t *testing.T) {
 func TestCacheFilter_HEAD_Freshen_SetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
+	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3195,7 +3145,7 @@ func TestCacheFilter_Response_ServedFromCache_IsNoop(t *testing.T) {
 func TestCacheFilter_UnsafeMethod_DeleteError_ContinuesSilently(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
+	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3266,7 +3216,7 @@ func TestCacheFilter_Response_BodyReadError_NotCached(t *testing.T) {
 func TestCacheFilter_Response_VarySentinelSetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
+	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3300,7 +3250,7 @@ func TestCacheFilter_Response_VarySentinelSetError(t *testing.T) {
 func TestCacheFilter_Response_StorageSetError(t *testing.T) {
 	mockMetrics := &metricstest.MockMetrics{}
 	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
+	fi, err := spec.CreateFilter([]any{"1m", "15s"})
 	if err != nil {
 		t.Fatal(err)
 	}
