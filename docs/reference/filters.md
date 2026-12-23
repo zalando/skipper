@@ -4257,12 +4257,25 @@ recommended way to use RFC mode on authenticated routes.
 `Cache-Control` freshness directives are ignored. Semantic blockers (`no-store`,
 `private`) are respected in RFC mode but ignored in force mode.
 
+**Coalescing.** Concurrent `GET` requests for the same key do not all reach the
+backend. On a cold miss the first request (the leader) is forwarded by the
+proxy like any other request, with the filters written after `cache()` applied,
+and the other requests wait for it, at most 5 seconds and never longer than
+their own request lasts, and then read the cache. A waiting request never
+receives the leader's response itself, so responses are never shared between
+callers, only through the cache entry that the normal storage rules allow. If
+no entry appears (the leader failed or disconnected, or the response is not
+cacheable) a waiting request becomes the next leader, up to three times, and
+then goes to the backend on its own; responses that are not cacheable
+(`Vary: *`, `no-store` and `private` in RFC mode, `Authorization` without
+`public`) therefore do not queue requests behind each other. The leader's
+`If-None-Match` and `If-Modified-Since` request headers are removed, so that a
+client's conditional request cannot turn the response that is stored for
+everybody into a `304`.
+
 Stale-while-revalidate (SWR): a stale entry within the SWR window is served
-immediately while a background fetch refreshes the entry. Concurrent cold-miss
-requests for the same key are coalesced into a single upstream fetch when it's
-safe to share the result; see "Coalescing safety" below for when it isn't. The
-SWR window's source depends on the mode: in force mode it's the
-operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
+immediately while a background fetch refreshes the entry. The SWR window's source depends on the mode: in force mode it's
+the operator-supplied `swrWindow` parameter below; in RFC mode it's the response's
 own [`stale-while-revalidate`](https://www.rfc-editor.org/rfc/rfc5861#section-3)
 `Cache-Control` directive — if the upstream never sends that directive, RFC-mode
 entries have no SWR window and simply expire at TTL. The background fetch is
@@ -4271,6 +4284,10 @@ static backend), otherwise it loops back through skipper's own listener; see
 `cache.reval_backend_dispatch` in the
 [operation guide](../operation/operation.md#cache) for the observability
 difference between the two.
+
+Proxy errors (backend not reachable, backend timeout, open circuit breaker)
+are never stored, and a request waiting for the failed leader takes over as
+described above.
 
 Only `GET` and `HEAD` requests are served from the cache and only `GET`
 responses are stored; other methods bypass the cache.
@@ -4364,22 +4381,6 @@ matching the same key. It has no awareness of other filters in the chain.
   want authenticated responses cached.
 * **`Cache-Control: private` is ignored in force mode.** Audit the upstream
   response before enabling force mode on any authenticated route.
-* **Coalescing safety.** Concurrent cold-miss requests to the same key share a
-  single upstream fetch only when it's safe to reuse: safe means the response
-  is one `storeDecision` would also persist for later requests — not just the
-  `private`/`no-store`/`Authorization` cases named above, but any response
-  that isn't storeable for any reason (e.g. no explicit freshness directive
-  and nothing to derive a heuristic TTL from). A request may still reuse an
-  unsafe response if its identity is already proven to match: either
-  `keyHeaders` puts every request on this key under the same values (only as
-  reliable as the operator's own `keyHeaders` choice — a header left out of
-  it isn't covered), or the response's own `Vary` header names a dimension
-  both requests match on exactly. Otherwise each request fetches
-  independently, and independent fetches aren't coalesced with each other
-  either — so "coalesced into a single upstream fetch" (above) is not an
-  absolute guarantee: a burst of N concurrent requests that all turn out
-  unsafe to share can produce up to N fetches for the same key, not just one
-  extra.
 
 !!! note
     `s-maxage` implies `proxy-revalidate` per [RFC 9111 §5.2.2.10](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2.10): stale entries

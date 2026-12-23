@@ -1,2 +1,14 @@
 // Package cache implements a caching family of filters.
+//
+// A cache miss is not fetched by the filter: it is forwarded to the backend by
+// the proxy like any other request, with the filters written after cache()
+// applied, and the response is stored on its way back.
+//
+// Concurrent requests are coalesced with per-key flights. On a miss the first
+// request (the leader) goes through the proxy and stores the response, and the
+// other requests wait for it, bounded by Options.FlightMaxWait and by their own
+// request context, and then read the cache; they never receive the leader's
+// response in memory. If nothing was stored (the leader failed, disconnected or
+// the response is not cacheable) a waiting request takes over as leader, a
+// bounded number of times.
 package cache
