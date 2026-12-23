@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,7 @@ func RemoteWatch(o *RemoteWatchOptions) (routing.DataClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = tempFilename.Close()
 
 	dataClient := &remoteEskipFile{
 		once:       sync.Once{},
@@ -173,17 +175,25 @@ func (client *remoteEskipFile) DownloadRemoteFile() error {
 	}
 	defer resp.Body.Close()
 
-	outFile, err := os.OpenFile(client.localPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	outFile, err := os.CreateTemp(filepath.Dir(client.localPath), "routes")
 	if err != nil {
 		return err
 	}
 
+	// A 304 on recovery will reload the file for the previous ETag.
 	if _, err = io.Copy(outFile, resp.Body); err != nil {
 		_ = outFile.Close()
+		os.Remove(outFile.Name())
 		return err
 	}
 
 	if err := outFile.Close(); err != nil {
+		os.Remove(outFile.Name())
+		return err
+	}
+
+	if err := os.Rename(outFile.Name(), client.localPath); err != nil {
+		os.Remove(outFile.Name())
 		return err
 	}
 

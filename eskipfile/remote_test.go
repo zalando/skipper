@@ -254,12 +254,24 @@ func TestRemoteLoadAllFail(t *testing.T) {
 }
 
 func TestRemoteInterruptedDownloadPreservesRoutes(t *testing.T) {
+	const prefix = `A: Path("/a") -> "https://a.example.org";`
+	t.Run("full download", func(t *testing.T) {
+		testRemoteInterruptedDownload(t, prefix, http.StatusOK)
+	})
+	t.Run("not modified after partial download", func(t *testing.T) {
+		testRemoteInterruptedDownload(t, prefix, http.StatusNotModified)
+	})
+	t.Run("not modified after empty download", func(t *testing.T) {
+		testRemoteInterruptedDownload(t, "", http.StatusNotModified)
+	})
+}
+
+func testRemoteInterruptedDownload(t *testing.T, prefix string, recoveryStatus int) {
 	const (
 		etag1 = "routes-v1"
 		etag2 = "routes-v2"
 	)
 	initialRoutes := `A: Path("/a") -> "https://a.example.org"; B: Path("/b") -> "https://b.example.org";`
-	prefix := `A: Path("/a") -> "https://a.example.org";`
 	requestCount := atomic.Int32{}
 	requestEtags := make(chan string, 4)
 	recoveryStarted := make(chan struct{})
@@ -283,6 +295,10 @@ func TestRemoteInterruptedDownloadPreservesRoutes(t *testing.T) {
 		case 4:
 			close(recoveryStarted)
 			<-recoveryRelease
+			if recoveryStatus == http.StatusNotModified {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			w.Header().Set("ETag", etag2)
 			_, _ = io.WriteString(w, initialRoutes)
 		default:
