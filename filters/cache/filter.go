@@ -371,7 +371,6 @@ type cacheFilter struct {
 	// rfcMode true: upstream Cache-Control is authoritative (cache()).
 	// false: operator ttl/errorTTL/swrWindow are authoritative (force mode).
 	rfcMode   bool
-	coldSF    singleflight.Group // cold-miss coalescing
 	revalSF   singleflight.Group // coalesces concurrent background revalidations per key
 	revalJobs chan revalJob      // shared background revalidation queue from cacheSpec
 	ctx       context.Context    // cancelled when cacheSpec shuts down
@@ -464,7 +463,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		entry, err = f.storage.Get(ctx.Request().Context(), key)
 	}
 	if err != nil || entry == nil {
-		f.coalesce(ctx, key)
+		// Miss: the proxy forwards the request; Response() stores the result.
 		return
 	}
 
@@ -479,14 +478,12 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	if entry.IsStale(now) {
 		d := parseCacheControl(entry.Header)
 		if d.mustRevalidate || d.proxyRevalidate || d.noCache || d.sMaxAge >= 0 {
-			f.coalesce(ctx, key)
 			return
 		}
 		// RFC 9111 §5.2.1 max-stale.
 		if reqDir.maxStale >= 0 {
 			staleness := time.Since(entry.CreatedAt) - entry.TTL
 			if staleness > time.Duration(reqDir.maxStale)*time.Second {
-				f.coalesce(ctx, key)
 				return
 			}
 		}
@@ -520,7 +517,6 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	// Entry is past TTL+SWR but still in storage (kept alive by stale-if-error window).
 	// Treat as a miss so the upstream is hit; Response() will apply stale-if-error on 5xx.
 	if pastTTL {
-		f.coalesce(ctx, key)
 		return
 	}
 
@@ -529,7 +525,6 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		elapsed := time.Since(entry.CreatedAt)
 		remaining := entry.TTL - elapsed
 		if remaining < time.Duration(reqDir.minFresh)*time.Second {
-			f.coalesce(ctx, key)
 			return
 		}
 	}
@@ -556,20 +551,9 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	ctx.Serve(headBodyOmitted(method, rsp))
 }
 
-// coalesceResult carries the fetched entry, a stale-if-error snapshot taken
-// before f.fetch() (so a 5xx result can't overwrite it first), and what's
-// needed to decide whether a follower may reuse the leader's entry.
-type coalesceResult struct {
-	entry     *Entry
-	stored    *Entry        // snapshot before fetch; nil if no eligible stale-if-error entry existed
-	storeable bool          // storeDecision's verdict for entry; also gates sharing with non-leader waiters
-	varyNames []string      // Vary header names from entry's response, for in-memory follower matching
-	leaderReq *http.Request // the exact *http.Request that was actually fetched
-}
-
 // Checks if this response can be persisted, or handed to a party
-// that isn't the one who fetched it - a coalesce follower, or
-// background revalidation triggered by someone else's request
+// that isn't the one who fetched it - background revalidation
+// triggered by someone else's request
 func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header http.Header, d cacheDirectives) (ttl time.Duration, store bool) {
 	// Only a GET fetch carries the full representation for this key; a HEAD
 	// response is body-less and must never replace or seed the GET entry.
@@ -593,174 +577,8 @@ func (f *cacheFilter) storeDecision(req *http.Request, statusCode int, header ht
 	return ttl, true
 }
 
-// coalesce gates concurrent cold misses for the same key behind a single upstream
-// fetch, preventing thundering herd within this process. A follower only reuses
-// the leader's response when storeDecision and Vary allow it (see storeDecision).
-// Note: coalescing is process-local — a fleet of N Skipper instances may still issue
-// up to N simultaneous origin requests for the same cold miss.
-// Stale-if-error (RFC 5861 §4) is also applied here: a pre-fetch snapshot of any
-// eligible stored entry is served on 5xx instead of propagating the error.
-func (f *cacheFilter) coalesce(ctx filters.FilterContext, key string) {
-	// A HEAD miss is forwarded by the proxy as-is: its body-less response can
-	// neither be stored nor shared with a GET waiter on the same key.
-	if ctx.Request().Method == http.MethodHead {
-		return
-	}
-
-	req := ctx.Request().Clone(context.Background())
-
-	waitStart := time.Now()
-	ch := f.coldSF.DoChan(key, func() (any, error) {
-		// Capture any existing stale-if-error eligible entry before fetching, so that a
-		// subsequent 5xx response cannot overwrite it in storage before we read it.
-		var sieStored *Entry
-		if f.staleIfError > 0 {
-			if s, err := f.storage.Get(context.Background(), key); err == nil && s != nil {
-				staleAge := time.Since(s.CreatedAt) - s.TTL
-				if staleAge <= f.staleIfError {
-					sieStored = s
-				}
-			}
-		}
-
-		requestTime := time.Now()
-		resp, err := f.fetch(req)
-		if err != nil {
-			return nil, err
-		}
-		responseTime := time.Now()
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-
-		directives := parseCacheControl(resp.Header)
-		ttl, shouldStore := f.storeDecision(req, resp.StatusCode, resp.Header, directives)
-		swr := f.resolveSWR(resp.StatusCode, directives)
-		cia := correctedInitialAge(requestTime, responseTime, resp.Header)
-		coalescedHeader := resp.Header.Clone()
-		stripHopByHop(coalescedHeader)
-		entry := &Entry{
-			StatusCode:           resp.StatusCode,
-			Header:               coalescedHeader,
-			Payload:              body,
-			CreatedAt:            responseTime,
-			TTL:                  ttl,
-			StaleWhileRevalidate: swr,
-			StaleIfError:         f.staleIfError,
-			ETag:                 resp.Header.Get("ETag"),
-			LastModified:         resp.Header.Get("Last-Modified"),
-			CorrectedInitialAge:  cia,
-			ResponseTime:         responseTime,
-		}
-		if shouldStore {
-			if err := f.storage.Set(context.Background(), key, entry); err != nil {
-				log.WithError(err).Warn("cache: Set failed (cold-miss store)")
-			}
-		}
-		return &coalesceResult{
-			entry:     entry,
-			stored:    sieStored,
-			storeable: shouldStore,
-			varyNames: parseVaryNames(resp.Header.Get("Vary")),
-			leaderReq: req,
-		}, nil
-	})
-
-	select {
-	case res := <-ch:
-		f.metrics.MeasureSince("cache.coalesce_wait_duration", waitStart)
-		if res.Err != nil || res.Val == nil {
-			f.metrics.IncCounter("cache.coalesce_error")
-			if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-				p.IncCacheResult("coalesce_error", "n/a")
-			}
-			return
-		}
-		cr := res.Val.(*coalesceResult)
-		entry := cr.entry
-
-		// RFC 5861 §4: on 5xx, serve a stale entry if within the stale-if-error window.
-		// This check lives here (not in Response()) because coalesce always calls
-		// ctx.Serve(), which sets ctx.Served()=true and causes Response() to return early.
-		// cr.stored was already vetted by storeDecision, so any waiter may share it.
-		if cr.stored != nil && entry.StatusCode >= 500 {
-			staleRsp := &http.Response{
-				StatusCode: cr.stored.StatusCode,
-				Header:     cr.stored.Header.Clone(),
-				Body:       io.NopCloser(bytes.NewReader(cr.stored.Payload)),
-			}
-			staleRsp.Header.Set(cacheStatusHeader, cacheStatusStale)
-			tagSpan(ctx, cacheStatusStale, -1)
-			setAgeHeader(staleRsp, cr.stored, time.Now())
-			ctx.Serve(headBodyOmitted(ctx.Request().Method, staleRsp))
-			return
-		}
-
-		// req is this goroutine's clone; cr.leaderReq is whichever clone won DoChan.
-		// A follower reuses the leader's entry only if it's storeable, or its
-		// identity already matches via keyHeaders (same key => same identity) or
-		// Vary — scoped to this burst only, unlike storeDecision's stricter
-		// persistence check, which future requests can read back. Otherwise: fetch
-		// independently.
-		sameVaryDimension := len(cr.varyNames) > 0 && varyKey("", req, cr.varyNames) == varyKey("", cr.leaderReq, cr.varyNames)
-		identityMatchesLeader := len(f.keyHeaders) > 0 || sameVaryDimension
-		if req != cr.leaderReq && !cr.storeable && !identityMatchesLeader {
-			f.metrics.IncCounter("cache.coalesce_bypass")
-			if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-				p.IncCacheResult("coalesce_bypass", "n/a")
-			}
-			// Unlike the shared leader, this fetch serves only the current waiter.
-			resp, err := f.fetch(req.Clone(ctx.Request().Context()))
-			if err != nil {
-				f.metrics.IncCounter("cache.coalesce_bypass_error")
-				if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-					p.IncCacheResult("coalesce_bypass_error", "n/a")
-				}
-				return
-			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil || ctx.Request().Context().Err() != nil {
-				f.metrics.IncCounter("cache.coalesce_bypass_error")
-				if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-					p.IncCacheResult("coalesce_bypass_error", "n/a")
-				}
-				return
-			}
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			resp.Header.Set(cacheStatusHeader, cacheStatusMiss)
-			tagSpan(ctx, cacheStatusMiss, -1)
-			f.metrics.IncCounter("cache.miss")
-			if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-				p.IncCacheResult("miss", statusCodeClass(resp.StatusCode))
-			}
-			ctx.Serve(headBodyOmitted(ctx.Request().Method, resp))
-			return
-		}
-
-		rsp := &http.Response{
-			StatusCode: entry.StatusCode,
-			Header:     entry.Header.Clone(),
-			Body:       io.NopCloser(bytes.NewReader(entry.Payload)),
-		}
-		rsp.Header.Set(cacheStatusHeader, cacheStatusMiss)
-		tagSpan(ctx, cacheStatusMiss, -1)
-		f.metrics.IncCounter("cache.miss")
-		if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
-			p.IncCacheResult("miss", statusCodeClass(entry.StatusCode))
-		}
-		f.updateLRUBytesGauge(ctx)
-		ctx.Serve(headBodyOmitted(ctx.Request().Method, rsp))
-	case <-ctx.Request().Context().Done():
-		// Client disconnected. Remaining waiters still receive their result.
-	}
-}
-
 // Response stores the upstream response in the cache, freshens HEAD entries,
-// and invalidates on unsafe methods. Stale-if-error is handled in coalesce,
-// not here, because coalesce calls ctx.Serve() which causes Response to return early.
+// and invalidates on unsafe methods.
 func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	rsp := ctx.Response()
 	key, _ := ctx.StateBag()[stateBagKey].(string)
@@ -824,13 +642,13 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	if ctx.StateBag()[stateBagNoStore] == true {
 		rsp.Header.Set(cacheStatusHeader, cacheStatusMiss)
 		tagSpan(ctx, cacheStatusMiss, -1)
-		f.metrics.IncCounter("cache.miss")
+		f.recordMiss(rsp)
 		return
 	}
 
 	rsp.Header.Set(cacheStatusHeader, cacheStatusMiss)
 	tagSpan(ctx, cacheStatusMiss, -1)
-	f.metrics.IncCounter("cache.miss")
+	f.recordMiss(rsp)
 
 	// Vary: * means every response is unique — never cache.
 	varyHeader := rsp.Header.Get("Vary")
@@ -901,6 +719,14 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	}
 	if err := f.storage.Set(ctx.Request().Context(), storeKey, entry); err != nil {
 		log.WithError(err).Warn("cache: Set failed (response store)")
+	}
+	f.updateLRUBytesGauge(ctx)
+}
+
+func (f *cacheFilter) recordMiss(rsp *http.Response) {
+	f.metrics.IncCounter("cache.miss")
+	if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
+		p.IncCacheResult("miss", statusCodeClass(rsp.StatusCode))
 	}
 }
 
