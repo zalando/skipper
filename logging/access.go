@@ -96,6 +96,69 @@ func omitWhitespace(h string) string {
 	return "-"
 }
 
+// escapeLogField escapes control characters, quotes, backslashes, and optionally spaces
+// so untrusted request fields cannot forge newlines, break quoted fields, or split columns
+// in text access logs. Returns s without allocating when no escaping is needed.
+func escapeLogField(s string, escapeSpace bool) string {
+	needsEscape := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f || c == '"' || c == '\\' || (escapeSpace && c == ' ') {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return s
+	}
+
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case ' ':
+			if escapeSpace {
+				b.WriteString(`\x20`)
+			} else {
+				b.WriteByte(c)
+			}
+		default:
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
+}
+
+func formatTextField(key, val string) string {
+	if val == "" {
+		return "-"
+	}
+	switch key {
+	case "timestamp":
+		return val
+	case "host", "method", "uri", "proto", "referer", "user-agent":
+		return escapeLogField(val, false)
+	default:
+		// Unquoted space-delimited fields: auth-user, requested-host, flow-id, audit, application
+		return escapeLogField(val, true)
+	}
+}
+
 func (f *accessLogFormatter) Format(e *logrus.Entry) ([]byte, error) {
 	if len(e.Data) == 0 && e.Message != "" {
 		if e.Buffer == nil {
@@ -113,7 +176,7 @@ func (f *accessLogFormatter) Format(e *logrus.Entry) ([]byte, error) {
 	values := make([]any, len(keys))
 	for i, key := range keys {
 		if s, ok := e.Data[key].(string); ok {
-			values[i] = omitWhitespace(s)
+			values[i] = formatTextField(key, s)
 		} else {
 			values[i] = e.Data[key]
 		}
@@ -197,21 +260,21 @@ func (alog *AccessLogger) LogAccess(entry *AccessEntry, additional map[string]an
 	if alog.defaultText && len(additional) == 0 {
 		message := fmt.Sprintf(
 			accessLogFormat,
-			omitWhitespace(host),
-			omitWhitespace(authUser),
+			omitWhitespace(escapeLogField(host, false)),
+			omitWhitespace(escapeLogField(authUser, true)),
 			omitWhitespace(ts),
-			omitWhitespace(method),
-			omitWhitespace(uri),
-			omitWhitespace(proto),
+			omitWhitespace(escapeLogField(method, false)),
+			omitWhitespace(escapeLogField(uri, false)),
+			omitWhitespace(escapeLogField(proto, false)),
 			status,
 			responseSize,
-			omitWhitespace(referer),
-			omitWhitespace(userAgent),
+			omitWhitespace(escapeLogField(referer, false)),
+			omitWhitespace(escapeLogField(userAgent, false)),
 			duration,
-			omitWhitespace(requestedHost),
-			omitWhitespace(flowID),
-			omitWhitespace(auditHeader),
-			omitWhitespace(application),
+			omitWhitespace(escapeLogField(requestedHost, true)),
+			omitWhitespace(escapeLogField(flowID, true)),
+			omitWhitespace(escapeLogField(auditHeader, true)),
+			omitWhitespace(escapeLogField(application, true)),
 		)
 		if entry.Request != nil {
 			alog.log.WithContext(entry.Request.Context()).Info(message)
