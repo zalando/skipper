@@ -377,7 +377,13 @@ func (c *context) loopbackInternal(discardResponse bool) {
 			c.request = c.request.WithContext(origCtx)
 		}()
 	}
+	prevResp := c.response
 	err := c.proxy.do(c, loopSpan)
+	if !discardResponse && prevResp != nil && prevResp != c.response && prevResp.Body != nil {
+		if closeErr := prevResp.Body.Close(); closeErr != nil {
+			c.Logger().Errorf("context: error during closing the replaced response body: %v", closeErr)
+		}
+	}
 	if discardResponse {
 		if c.response != nil && c.response.Body != nil {
 			if _, err := io.Copy(io.Discard, c.response.Body); err != nil {

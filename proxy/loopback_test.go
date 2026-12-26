@@ -1,14 +1,21 @@
 package proxy
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/routing"
+	"github.com/zalando/skipper/routing/testdataclient"
 )
 
 type (
@@ -452,5 +459,89 @@ func getUrl(path string) *url.URL {
 		Scheme: "https",
 		Host:   "www.example.org",
 		Path:   path,
+	}
+}
+
+type loopbackTrackingBody struct {
+	io.ReadCloser
+	closed atomic.Bool
+}
+
+func (b *loopbackTrackingBody) Close() error {
+	b.closed.Store(true)
+	return b.ReadCloser.Close()
+}
+
+type loopbackTrackingRT struct {
+	base   http.RoundTripper
+	bodies []*loopbackTrackingBody
+}
+
+func (rt *loopbackTrackingRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	tb := &loopbackTrackingBody{ReadCloser: resp.Body}
+	rt.bodies = append(rt.bodies, tb)
+	resp.Body = tb
+	return resp, nil
+}
+
+func TestLoopbackWithResponseClosesReplacedBackendBody(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("origin 404 body"))
+	}))
+	defer origin.Close()
+
+	reg := builtin.MakeRegistry()
+	routes := eskip.MustParse(fmt.Sprintf(`
+		main: Path("/item") -> loopbackIfStatus(404, "/fallback") -> %q;
+		fallback: Path("/fallback") -> inlineContent("fallback ok") -> <shunt>;
+	`, origin.URL))
+	dc := testdataclient.New(routes)
+	defer dc.Close()
+
+	rt := routing.New(routing.Options{
+		FilterRegistry:  reg,
+		DataClients:     []routing.DataClient{dc},
+		SignalFirstLoad: true,
+	})
+	defer rt.Close()
+	<-rt.FirstLoad()
+
+	var trt *loopbackTrackingRT
+	p := WithParams(Params{
+		Routing:              rt,
+		CloseIdleConnsPeriod: -time.Second,
+		CustomHttpRoundTripperWrap: func(base http.RoundTripper) http.RoundTripper {
+			trt = &loopbackTrackingRT{base: base}
+			return trt
+		},
+	})
+	defer p.Close()
+
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/item")
+	if err != nil {
+		t.Fatalf("get /item: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || string(body) != "fallback ok" {
+		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if len(trt.bodies) != 1 {
+		t.Fatalf("expected 1 backend body, got %d", len(trt.bodies))
+	}
+	if !trt.bodies[0].closed.Load() {
+		t.Fatal("expected replaced backend response body to be closed")
 	}
 }
