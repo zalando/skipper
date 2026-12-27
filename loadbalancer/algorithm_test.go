@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -325,6 +326,35 @@ func TestApply(t *testing.T) {
 
 			if len(h) != tt.expected {
 				t.Fatalf("Failed to get expected result %d != %d", tt.expected, len(h))
+			}
+		})
+	}
+}
+
+func TestConsistentHashRingCompatibility(t *testing.T) {
+	endpoints := []string{"http://10.0.0.1:80", "https://[2001:db8::1]:8443", "http://svc:80"}
+	const hashesPerEndpoint = 101
+	want := &consistentHash{}
+	for i, ep := range endpoints {
+		for j := range hashesPerEndpoint {
+			want.hashRing = append(want.hashRing, endpointHash{i, hash(fmt.Sprintf("%s-%d", ep, j))})
+		}
+	}
+	sort.Sort(want)
+	got := newConsistentHashInternal(endpoints, hashesPerEndpoint).(*consistentHash)
+	require.Equal(t, want.hashRing, got.hashRing)
+}
+
+func BenchmarkNewConsistentHash(b *testing.B) {
+	for _, n := range []int{3, 20, 100} {
+		b.Run(fmt.Sprintf("%d_endpoints", n), func(b *testing.B) {
+			endpoints := make([]string, n)
+			for i := range endpoints {
+				endpoints[i] = fmt.Sprintf("http://10.0.0.%d:8080", i+1)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				newConsistentHash(endpoints)
 			}
 		})
 	}

@@ -2,10 +2,10 @@ package loadbalancer
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,10 +136,15 @@ func newConsistentHashInternal(endpoints []string, hashesPerEndpoint int) routin
 	ch := &consistentHash{
 		hashRing: make([]endpointHash, hashesPerEndpoint*len(endpoints)),
 	}
+	var key []byte
 	for i, ep := range endpoints {
+		key = append(key[:0], ep...)
+		key = append(key, '-')
+		prefixLen := len(key)
 		endpointStartIndex := hashesPerEndpoint * i
 		for j := 0; j < hashesPerEndpoint; j++ {
-			ch.hashRing[endpointStartIndex+j] = endpointHash{i, hash(fmt.Sprintf("%s-%d", ep, j))}
+			key = strconv.AppendInt(key[:prefixLen], int64(j), 10)
+			ch.hashRing[endpointStartIndex+j] = endpointHash{i, xxhash.Sum64(key)}
 		}
 	}
 	sort.Sort(ch)
