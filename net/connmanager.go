@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/zalando/skipper/metrics"
@@ -28,7 +29,7 @@ type ConnManager struct {
 
 type connState struct {
 	expiresAt time.Time
-	requests  int
+	requests  atomic.Int64
 }
 
 type contextKey struct{}
@@ -60,9 +61,9 @@ func (cm *ConnManager) Configure(server *http.Server) {
 
 func (cm *ConnManager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	state, _ := r.Context().Value(connection).(*connState)
-	state.requests++
+	requests := state.requests.Add(1)
 
-	if cm.KeepaliveRequests > 0 && state.requests >= cm.KeepaliveRequests {
+	if cm.KeepaliveRequests > 0 && requests >= int64(cm.KeepaliveRequests) {
 		w.Header().Set("Connection", "close")
 
 		cm.count("lb-conn-closed.keepalive-requests")
