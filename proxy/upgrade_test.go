@@ -342,6 +342,64 @@ func TestServeHTTP(t *testing.T) {
 	}
 }
 
+func TestUpgradeClientFirst(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		data []byte
+	}{
+		{"ascii", []byte("CLIENT-FIRST-PAYLOAD\n")},
+		{"binary", []byte{0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58}},
+		{"medium", bytes.Repeat([]byte("abcdefgh"), 32)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			defer ln.Close()
+			tp, err := newTestProxyWithParams(fmt.Sprintf(`* -> "http://%s"`, ln.Addr()), Params{ExperimentalUpgrade: true})
+			require.NoError(t, err)
+			defer tp.close()
+			proxy := httptest.NewTLSServer(tp.proxy)
+			defer proxy.Close()
+
+			deadline := time.Now().Add(5 * time.Second)
+			require.NoError(t, ln.SetDeadline(deadline))
+			client, err := tls.Dial("tcp", proxy.Listener.Addr().String(), proxy.Client().Transport.(*http.Transport).TLSClientConfig)
+			require.NoError(t, err)
+			defer client.Close()
+			require.NoError(t, client.SetDeadline(deadline))
+			const headers = "Connection: Upgrade\r\nUpgrade: custom\r\n\r\n"
+			const request = "GET / HTTP/1.1\r\nHost: example.org\r\n" + headers
+			_, err = client.Write(append([]byte(request), tt.data...))
+			require.NoError(t, err)
+
+			backend, err := ln.Accept()
+			require.NoError(t, err)
+			defer backend.Close()
+			require.NoError(t, backend.SetDeadline(deadline))
+			reader := bufio.NewReader(backend)
+			req, err := http.ReadRequest(reader)
+			require.NoError(t, err)
+			defer req.Body.Close()
+			_, err = io.WriteString(backend, "HTTP/1.1 101 Switching Protocols\r\n"+headers)
+			require.NoError(t, err)
+			resp, err := http.ReadResponse(bufio.NewReader(client), req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+
+			_, err = io.WriteString(client, "after")
+			require.NoError(t, err)
+			require.NoError(t, client.CloseWrite())
+			got, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			want := append(tt.data, "after"...)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("backend received %x, want %x", got, want)
+			}
+		})
+	}
+}
+
 func TestUpgradeServerFirst(t *testing.T) {
 	const handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Connection: Upgrade\r\nUpgrade: websocket\r\n" +
