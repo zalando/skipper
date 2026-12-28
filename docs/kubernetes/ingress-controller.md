@@ -96,16 +96,16 @@ end of 2015 as of March 2019 run in 112 Kubernetes clusters at Zalando. Skipper 
 most of the features provided
 by service meshes:
 
-- [Authentication/Authorization](auth.md) in
+- [Authentication/Authorization](../tutorials/auth.md) in
 [Kubernetes ingress](ingress-usage.md#authorization),
 and can also integrate a custom service with [webhook](../reference/filters.md#webhook)
 - [Diagnosis tools](ingress-usage.md#diagnosis-throttling-bandwidth-latency)
 that support latency, bandwidth throttling, random content and more.
 - [Rich Metrics](https://opensource.zalando.com/skipper/operation/operation/#monitoring) which
  you can enable and disable in the Prometheus format.
-- [Support for OpenTelemetry tracing](../tutorials/development.md#opentelemetry)
+- [Support for OpenTelemetry tracing](../operation/operation.md#opentelemetry)
 including jaeger, lightstep and instana
-- [Ratelimits support](ratelimit.md)
+- [Ratelimits support](../tutorials/ratelimit.md)
 with cluster ratelimits as a pending solution, which enables you to stop login attacks easily
 - Connects to endpoints directly, instead of using Kubernetes services
 - Retries requests, if the request can be safely retried, which is only the case if the error
@@ -204,7 +204,7 @@ A logical overview of the traffic flow in AWS is shown in this picture:
 ![logical ingress-traffic-flow](../img/ingress-traffic-flow-aws.svg)
 
 We described that Skipper bypasses Kubernetes Service and uses directly
-endpoints for [good reasons](../kubernetes/ingress-controller.md#why-skipper-uses-endpoints-and-not-services),
+endpoints for [good reasons](#why-skipper-uses-endpointslices-or-endpoints-and-not-services),
 therefore the real traffic flow is shown in the next picture.
 ![technical ingress-traffic-flow](../img/ingress-traffic-flow-aws-technical.svg)
 
@@ -307,7 +307,7 @@ kubectl create -f docs/kubernetes/deploy/daemonset
 
 ```yaml
 # cat docs/kubernetes/deploy/daemonset/daemonset.yaml
-{!kubernetes/deploy/daemonset/daemonset.yaml!}
+--8<-- "kubernetes/deploy/daemonset/daemonset.yaml"
 ```
 
 Please check, that you are using the [latest
@@ -337,7 +337,7 @@ ingress resources.
 
 ```yaml
 # cat docs/kubernetes/deploy/deployment/rbac.yaml
-{!kubernetes/deploy/deployment/rbac.yaml!}
+--8<-- "kubernetes/deploy/deployment/rbac.yaml"
 ```
 
 The next file creates deployment with all options passed to
@@ -345,7 +345,7 @@ skipper, that you should care in a basic production setup.
 
 ```yaml
 # cat docs/kubernetes/deploy/deployment/deployment.yaml
-{!kubernetes/deploy/deployment/deployment.yaml!}
+--8<-- "kubernetes/deploy/deployment/deployment.yaml"
 ```
 
 This will deploy a HorizontalPodAutoscaler to scale skipper-ingress
@@ -353,7 +353,7 @@ based on load.
 
 ```yaml
 # cat docs/kubernetes/deploy/deployment/hpa.yaml
-{!kubernetes/deploy/deployment/hpa.yaml!}
+--8<-- "kubernetes/deploy/deployment/hpa.yaml"
 ```
 
 The next file will group skipper-ingress with a service, such that internal
@@ -361,7 +361,7 @@ clients can access skipper via Kubernetes service.
 
 ```yaml
 # cat docs/kubernetes/deploy/deployment/service.yaml
-{!kubernetes/deploy/deployment/service.yaml!}
+--8<-- "kubernetes/deploy/deployment/service.yaml"
 ```
 
 ## Test your skipper setup
@@ -370,14 +370,14 @@ We now deploy a simple demo application serving html:
 
 ```yaml
 # cat docs/kubernetes/deploy/demo/deployment.yaml
-{!kubernetes/deploy/demo/deployment.yaml!}
+--8<-- "kubernetes/deploy/demo/deployment.yaml"
 ```
 
 We deploy a service type ClusterIP that we will select from ingress:
 
 ```yaml
 # cat docs/kubernetes/deploy/demo/svc.yaml
-{!kubernetes/deploy/demo/svc.yaml!}
+--8<-- "kubernetes/deploy/demo/svc.yaml"
 ```
 
 To deploy the demo application, you have to run:
@@ -886,5 +886,5 @@ Full rendered RBAC files (same for deployment and daemonset):
 
 ```yaml
 # cat docs/kubernetes/deploy/deployment/rbac.yaml
-{!kubernetes/deploy/deployment/rbac.yaml!}
+--8<-- "kubernetes/deploy/deployment/rbac.yaml"
 ```

@@ -63,8 +63,9 @@ markdown_extensions:
 - smarty
 - extra
 - codehilite
-- markdown_include.include:
-    base_path: docs
+- pymdownx.snippets:
+    base_path: [docs]
+    check_paths: true
 - pymdownx.magiclink
 - pymdownx.superfences
 - pymdownx.details
