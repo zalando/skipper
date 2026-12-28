@@ -4,14 +4,36 @@ permissions: {}
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
   push:
     branches:
       - 'master'
     paths:
       - 'docs/**'
+      - 'mkdocs.yml'
 
 jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: 3.x
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: ${{ github.ref }}
+          path: .cache
+      - run: pip install mkdocs==1.6.1 mkdocs-material==9.8.3
+      - run: mkdocs build
   deploy:
+    if: github.event_name != 'pull_request'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -24,5 +46,5 @@ jobs:
         with:
           key: ${{ github.ref }}
           path: .cache
-      - run: pip install mkdocs mkdocs-material markdown-include
+      - run: pip install mkdocs==1.6.1 mkdocs-material==9.8.3
       - run: mkdocs gh-deploy --force

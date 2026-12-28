@@ -98,9 +98,6 @@ pipeline:
     image: cdp-runtime/mkdocs-v9
     size: small
   commands:
-  - desc: install deps
-    cmd: |
-      pipx inject mkdocs-material markdown-include
   - desc: build docs
     cmd: |
       build-docs
