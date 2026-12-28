@@ -30,7 +30,7 @@ jobs:
         with:
           key: ${{ github.ref }}
           path: .cache
-      - run: pip install mkdocs mkdocs-material
+      - run: pip install mkdocs==1.6.1 mkdocs-material==9.8.3
       - run: mkdocs build
   deploy:
     if: github.event_name != 'pull_request'
@@ -46,5 +46,5 @@ jobs:
         with:
           key: ${{ github.ref }}
           path: .cache
-      - run: pip install mkdocs mkdocs-material
+      - run: pip install mkdocs==1.6.1 mkdocs-material==9.8.3
       - run: mkdocs gh-deploy --force
