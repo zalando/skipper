@@ -136,6 +136,7 @@ func (ce *EncryptedCookieEncoder) createDeleteCookie(host string) *http.Cookie {
 		MaxAge:   -1,
 		Secure:   !ce.Insecure,
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
 	}
 }
 
@@ -173,5 +174,6 @@ func (ce *EncryptedCookieEncoder) createCookie(host string, t *oauth2.Token) (*h
 		Expires:  t.Expiry.Add(time.Hour * 24 * 30),
 		Secure:   !ce.Insecure,
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
 	}, nil
 }

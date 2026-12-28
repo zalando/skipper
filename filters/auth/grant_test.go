@@ -288,6 +288,7 @@ func checkCookies(t *testing.T, rsp *http.Response, expectedDomain string) {
 		require.NotEmpty(t, c.Value, "Cookie deleted.")
 		require.True(t, c.Secure, "Cookie not secure.")
 		require.True(t, c.HttpOnly, "Cookie not HTTP only.")
+		require.Equal(t, http.SameSiteLaxMode, c.SameSite, "Cookie not SameSite=Lax.")
 		require.True(t, c.Expires.After(time.Now().Add(testAccessTokenExpiresIn)), "Cookie expires with or before access token.")
 		require.Equal(t, expectedDomain, c.Domain, "Incorrect cookie domain.")
 	}
