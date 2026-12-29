@@ -797,6 +797,163 @@ func assertL2GetMeasurements(t *testing.T, m *metricstest.MockMetrics, want int)
 	})
 }
 
+func TestL1WarmingKeepsFreshness(t *testing.T) {
+	ctx := context.Background()
+	created := time.Now().Add(-5 * time.Second)
+	base := Entry{
+		StatusCode:           http.StatusOK,
+		Payload:              []byte("origin"),
+		CreatedAt:            created,
+		TTL:                  time.Minute,
+		StaleWhileRevalidate: 2 * time.Second,
+		StaleIfError:         3 * time.Second,
+		ResponseTime:         created,
+	}
+
+	t.Run("L2 hit warms L1 with the original freshness", func(t *testing.T) {
+		stub := newStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		s := NewL2Storage(stub, lru, &metricstest.MockMetrics{}, 10*time.Second, valkey.IsValkeyNil)
+		data, _ := json.Marshal(&base)
+		stub.data["k"] = string(data)
+
+		if got, err := s.Get(ctx, "k"); err != nil || got == nil {
+			t.Fatalf("expected L2 hit: %v %v", got, err)
+		}
+		got, err := lru.Get(ctx, "k")
+		if err != nil || got == nil {
+			t.Fatalf("expected warmed L1 entry: %v %v", got, err)
+		}
+		if !got.CreatedAt.Equal(created) || got.TTL != base.TTL ||
+			got.StaleWhileRevalidate != base.StaleWhileRevalidate ||
+			got.StaleIfError != base.StaleIfError || !got.ResponseTime.Equal(created) {
+			t.Fatalf("freshness was reset on warming: %+v", got)
+		}
+	})
+
+	t.Run("write-through keeps the original freshness", func(t *testing.T) {
+		stub := newStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		s := NewL2Storage(stub, lru, &metricstest.MockMetrics{}, 10*time.Second, valkey.IsValkeyNil)
+		e := base
+		if err := s.Set(ctx, "k", &e); err != nil {
+			t.Fatal(err)
+		}
+		got, err := lru.Get(ctx, "k")
+		if err != nil || got == nil {
+			t.Fatalf("expected warmed L1 entry: %v %v", got, err)
+		}
+		if !got.CreatedAt.Equal(created) || got.TTL != base.TTL {
+			t.Fatalf("freshness was reset on warming: %+v", got)
+		}
+	})
+
+	t.Run("warmed copy is not served after the local deadline", func(t *testing.T) {
+		stub := newStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		m := &metricstest.MockMetrics{}
+		s := NewL2Storage(stub, lru, m, 50*time.Millisecond, valkey.IsValkeyNil)
+		e := base
+		e.StaleWhileRevalidate = 0
+		e.StaleIfError = 0
+		if err := s.Set(ctx, "k", &e); err != nil {
+			t.Fatal(err)
+		}
+		// Another instance replaces the entry in Valkey.
+		newer := e
+		newer.Payload = []byte("newer")
+		data, _ := json.Marshal(&newer)
+		stub.data["k"] = string(data)
+
+		time.Sleep(100 * time.Millisecond)
+		got, err := s.Get(ctx, "k")
+		if err != nil || got == nil || string(got.Payload) != "newer" {
+			t.Fatalf("expected the newer Valkey copy, got %v %v", got, err)
+		}
+		if n, _ := m.Counter("cache.l1_hit"); n != 0 {
+			t.Fatalf("l1_hit = %v, want 0", n)
+		}
+	})
+
+	t.Run("clean miss does not serve an L1 copy past its freshness", func(t *testing.T) {
+		stub := newStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		m := &metricstest.MockMetrics{}
+		s := NewL2Storage(stub, lru, m, time.Minute, valkey.IsValkeyNil)
+		local := base
+		local.CreatedAt = time.Now().Add(-base.TTL - 2*base.StaleWhileRevalidate)
+		local.Payload = []byte("local")
+		if err := lru.Set(ctx, "k", &local); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, "k")
+		if err != nil || got != nil {
+			t.Fatalf("expected a miss, got %v %v", got, err)
+		}
+		if n, _ := m.Counter("cache.l2_miss"); n != 1 {
+			t.Fatalf("l2_miss = %v, want 1", n)
+		}
+		if n, _ := m.Counter("cache.l1_hit"); n != 0 {
+			t.Fatalf("l1_hit = %v, want 0", n)
+		}
+	})
+
+	t.Run("read error serves L1 inside stale-if-error and counts it", func(t *testing.T) {
+		stub := newBrokenStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		m := &metricstest.MockMetrics{}
+		s := NewL2Storage(stub, lru, m, time.Minute, valkey.IsValkeyNil)
+		local := base
+		local.StaleWhileRevalidate = 0
+		local.StaleIfError = time.Minute
+		local.CreatedAt = time.Now().Add(-local.TTL - time.Second)
+		local.Payload = []byte("stale-good")
+		if err := lru.Set(ctx, "k", &local); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, "k")
+		if err != nil || got == nil || string(got.Payload) != "stale-good" {
+			t.Fatalf("expected local copy on Valkey error, got %v %v", got, err)
+		}
+		if n, _ := m.Counter("cache.l1_error_serve"); n != 1 {
+			t.Fatalf("l1_error_serve = %v, want 1", n)
+		}
+		if n, _ := m.Counter("cache.l2_get_error"); n != 1 {
+			t.Fatalf("l2_get_error = %v, want 1", n)
+		}
+	})
+
+	t.Run("read error with no usable L1 copy is a miss", func(t *testing.T) {
+		stub := newBrokenStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		m := &metricstest.MockMetrics{}
+		s := NewL2Storage(stub, lru, m, time.Minute, valkey.IsValkeyNil)
+		got, err := s.Get(ctx, "k")
+		if err != nil || got != nil {
+			t.Fatalf("expected a miss, got %v %v", got, err)
+		}
+		if n, _ := m.Counter("cache.l1_error_serve"); n != 0 {
+			t.Fatalf("l1_error_serve = %v, want 0", n)
+		}
+	})
+
+	t.Run("entry only inside stale-if-error is not warmed", func(t *testing.T) {
+		stub := newStubValkeyClient()
+		lru := NewLRUStorage(64<<20, nil, metrics.Default)
+		s := NewL2Storage(stub, lru, &metricstest.MockMetrics{}, time.Minute, valkey.IsValkeyNil)
+		stale := base
+		stale.CreatedAt = time.Now().Add(-base.TTL - time.Second)
+		stale.StaleIfError = time.Minute
+		if err := s.Set(ctx, "k", &stale); err != nil {
+			t.Fatal(err)
+		}
+		got, err := lru.Get(ctx, "k")
+		if err != nil || got != nil {
+			t.Fatalf("warmed an entry past its freshness: %v %v", got, err)
+		}
+	})
+}
+
 func assertSilentLookupOutcomes(t *testing.T, m *metricstest.MockMetrics) {
 	t.Helper()
 	for _, result := range []string{"l1_hit", "l2_hit", "l2_miss", "l2_get_error"} {

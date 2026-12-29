@@ -21,8 +21,8 @@ type L2Client interface {
 
 // L2Storage implements Storage using a L2Client with
 // write-through warming of LRUStorage (L1). On L2Client Set errors, L1
-// is used as a fallback. On L2Client Get errors, the request is treated
-// as a miss and fetched from origin.
+// is used as a fallback. On L2Client Get errors, a local copy still
+// inside stale-if-error is served; otherwise the request is a miss.
 type L2Storage struct {
 	l2client L2Client
 	l1       *LRUStorage
@@ -37,7 +37,8 @@ type L2Storage struct {
 //
 //   - l1_hit           — L1 returned a warm entry; L2 not consulted
 //   - l2_miss          — clean cache miss (key not found in L2)
-//   - l2_get_error     — L2 error on Get; treated as a cache miss
+//   - l2_get_error     — L2 error on Get
+//   - l1_error_serve   — L2 Get error served from an L1 copy inside stale-if-error
 //   - l2_set_fallback  — L2 error on Set; entry written to L1 only
 //   - l2_hit           — successful L2 Get (entry returned from L2)
 //
@@ -67,12 +68,14 @@ func (s *L2Storage) GetSilent(ctx context.Context, key string) (*Entry, error) {
 }
 
 func (s *L2Storage) get(ctx context.Context, key string, recordOutcomeMetrics bool) (*Entry, error) {
-	// L1-first: serve from local memory when the write-through warming populated it.
-	// LRUStorage.Get returns entries within TTL + max(StaleIfError, StaleWhileRevalidate).
-	// Only serve fresh L1 hits; stale entries fall through to L2 so a fresher copy
-	// written by another instance is not bypassed.
+	// L1-first: a warmed copy is served without L2 only before its local
+	// deadline and while fresh. A fallback copy (no deadline) is served
+	// while fresh. Anything else falls through so another instance's copy
+	// is not bypassed.
+	var local *Entry
 	if e, err := s.l1.Get(ctx, key); err == nil && e != nil {
-		if !e.IsStale(time.Now()) {
+		local = e
+		if serveLocalWithoutL2(e, time.Now()) {
 			if recordOutcomeMetrics {
 				s.metrics.IncCounter("cache.l1_hit")
 				if p, ok := s.metrics.(interface{ IncCacheResult(string, string) }); ok {
@@ -81,7 +84,6 @@ func (s *L2Storage) get(ctx context.Context, key string, recordOutcomeMetrics bo
 			}
 			return e, nil
 		}
-		// Stale L1 entry — fall through to L2.
 	}
 
 	l2Start := time.Now()
@@ -103,6 +105,15 @@ func (s *L2Storage) get(ctx context.Context, key string, recordOutcomeMetrics bo
 				p.IncCacheResult("l2_get_error", "n/a")
 			}
 		}
+		if local != nil && insideStaleIfError(local, time.Now()) {
+			if recordOutcomeMetrics {
+				s.metrics.IncCounter("cache.l1_error_serve")
+				if p, ok := s.metrics.(interface{ IncCacheResult(string, string) }); ok {
+					p.IncCacheResult("l1_error_serve", statusCodeClass(local.StatusCode))
+				}
+			}
+			return local, nil
+		}
 		log.WithError(err).Error("cache: L2 Get failed, treating as miss")
 		return nil, nil
 	}
@@ -119,19 +130,10 @@ func (s *L2Storage) get(ctx context.Context, key string, recordOutcomeMetrics bo
 			p.IncCacheResult("l2_hit", statusCodeClass(e.StatusCode))
 		}
 	}
-	// Write-through: warm L1 so subsequent requests on this process avoid L2 round-trips.
-	// Use remaining freshness to avoid extending L1 beyond L2's actual expiry.
 	// Unconditional (even for the silent path): this is a caching side effect of
 	// having read the entry, not an outcome metric, and skipping it would make
 	// sentinel lookups needlessly re-fetch from L2 every time.
-	if s.l1TTL > 0 && e.TTL > 0 {
-		if remaining := e.TTL - time.Since(e.CreatedAt); remaining > 0 {
-			warmed := e
-			warmed.TTL = min(s.l1TTL, remaining)
-			warmed.CreatedAt = time.Now()
-			_ = s.l1.Set(ctx, key, &warmed)
-		}
-	}
+	s.warmL1(ctx, key, &e)
 	return &e, nil
 }
 
@@ -161,24 +163,48 @@ func (s *L2Storage) Set(ctx context.Context, key string, entry *Entry) error {
 		return s.l1.Set(ctx, key, entry)
 	}
 
-	// Write-through: warm L1 with a bounded TTL so pods can serve subsequent
-	// requests from local memory without a L2 round-trip.
-	// Skip warming for non-cacheable entries (TTL <= 0) to avoid polluting L1
-	// with entries that should not be served.
-	if s.l1TTL > 0 && entry.TTL > 0 {
-		warmTTL := min(s.l1TTL, entry.TTL)
-		warmed := *entry
-		warmed.TTL = warmTTL
-		warmed.CreatedAt = time.Now()
-		_ = s.l1.Set(ctx, key, &warmed)
-	}
+	s.warmL1(ctx, key, entry)
 	return nil
+}
+
+// warmL1 copies a fresh entry into L1 without resetting its freshness.
+// The local-serve deadline is min(l1TTL, remaining freshness). Entries
+// that are only inside stale-if-error are not warmed, so L1 is not
+// retained beyond L2 expiry.
+func (s *L2Storage) warmL1(ctx context.Context, key string, entry *Entry) {
+	if s.l1TTL <= 0 || entry == nil || entry.TTL <= 0 {
+		return
+	}
+	remaining := entry.TTL - time.Since(entry.CreatedAt)
+	if remaining <= 0 {
+		return
+	}
+	warmed := *entry
+	warmed.LocalServeUntil = time.Now().Add(min(s.l1TTL, remaining))
+	_ = s.l1.Set(ctx, key, &warmed)
+}
+
+func serveLocalWithoutL2(e *Entry, now time.Time) bool {
+	if e == nil || e.TTL <= 0 || now.After(e.CreatedAt.Add(e.TTL)) {
+		return false
+	}
+	if e.LocalServeUntil.IsZero() {
+		return true
+	}
+	return now.Before(e.LocalServeUntil)
+}
+
+func insideStaleIfError(e *Entry, now time.Time) bool {
+	if e == nil || e.TTL <= 0 {
+		return false
+	}
+	return !now.After(e.CreatedAt.Add(e.TTL + e.StaleIfError))
 }
 
 func (s *L2Storage) Delete(ctx context.Context, key string) error {
 	// L2 errors are best-effort — L1 delete always runs.
 	// Note: only the local process's L1 is cleared. Other Skipper processes in the
-	// fleet retain their own L1 copies until --cache-l1-ttl expires naturally.
+	// fleet retain their own L1 copies until the local-serve deadline.
 	if _, err := s.l2client.Del(ctx, key); err != nil {
 		log.WithError(err).Error("cache: L2 Delete failed")
 		if p, ok := s.metrics.(interface{ IncStorageError(string, string) }); ok {

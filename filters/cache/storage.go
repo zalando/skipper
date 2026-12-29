@@ -41,6 +41,10 @@ type Entry struct {
 	// StaleIfError extends the hard-expiry retention window so the entry remains
 	// retrievable during upstream error periods (RFC 5861 stale-if-error).
 	StaleIfError time.Duration
+	// LocalServeUntil is the deadline until which a warmed L1 copy may be
+	// served without consulting L2. It does not change freshness. Zero means
+	// the copy is the local source of truth after an L2 write failure.
+	LocalServeUntil time.Time `json:"local_serve_until,omitempty"`
 }
 
 // IsStale reports whether the entry is past its TTL but still within
