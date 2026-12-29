@@ -165,6 +165,36 @@ func TestCertRegistry(t *testing.T) {
 		}
 	})
 
+	for name, leaf := range map[string]*x509.Certificate{
+		"parsed leaf":  newValidCert.Leaf,
+		"missing leaf": nil,
+		"stale leaf":   validCert.Leaf,
+	} {
+		t.Run("sync multiple hosts with "+name, func(t *testing.T) {
+			cr := NewCertRegistry()
+			other := &tls.ClientHelloInfo{ServerName: "bar." + domain}
+			require.NoError(t, cr.ConfigureCertificate(other.ServerName, validCert))
+
+			shared := *newValidCert
+			shared.Leaf = leaf
+			require.NoError(t, cr.ConfigureCertificate(validHostname, &shared))
+			first, err := cr.GetCertFromHello(hello)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+
+			read := make(chan *x509.Certificate, 1)
+			go func() { read <- first.Leaf }()
+			err = cr.ConfigureCertificate(other.ServerName, &shared)
+			require.Equal(t, newValidCert.Leaf, <-read)
+			require.NoError(t, err)
+			require.Same(t, leaf, shared.Leaf)
+
+			second, err := cr.GetCertFromHello(other)
+			require.NoError(t, err)
+			require.Equal(t, newValidCert, second)
+		})
+	}
+
 	t.Run("sync a nil certificate", func(t *testing.T) {
 		cr := NewCertRegistry()
 		cr.ConfigureCertificate(validHostname, nil)

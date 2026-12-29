@@ -4,6 +4,7 @@
 package certregistry
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -30,16 +31,22 @@ func NewCertRegistry() *CertRegistry {
 
 // ConfigureCertificate for the host if no configuration exists or
 // if certificate is valid (`NotBefore` field) after previously configured certificate.
+// It does not modify cert, which may already be in use by a TLS handshake.
+// A Leaf with matching raw bytes is assumed to be the parsed leaf certificate.
 func (r *CertRegistry) ConfigureCertificate(host string, cert *tls.Certificate) error {
 	if cert == nil {
 		return fmt.Errorf("cannot configure nil certificate")
 	}
-	// loading parsed leaf certificate to certificate
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		return fmt.Errorf("failed parsing leaf certificate: %w", err)
+
+	if cert.Leaf == nil || !bytes.Equal(cert.Leaf.Raw, cert.Certificate[0]) {
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return fmt.Errorf("failed parsing leaf certificate: %w", err)
+		}
+		c := *cert
+		c.Leaf = leaf
+		cert = &c
 	}
-	cert.Leaf = leaf
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
