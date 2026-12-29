@@ -2,9 +2,12 @@ package ratelimit
 
 import (
 	"fmt"
+	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/net/redistest"
 	"github.com/zalando/skipper/net/valkeytest"
@@ -104,6 +107,39 @@ func Test_newClusterRateLimiter(t *testing.T) {
 			if gotT != wantT {
 				t.Errorf("Failed to get clusterRatelimiter want %v, got %v", tt.want, got)
 			}
+		})
+	}
+}
+
+func TestNextSlidingWindowNanos(t *testing.T) {
+	var last atomic.Int64
+	base := int64(1_700_000_000_000_000_000)
+
+	assert.Equal(t, base, nextSlidingWindowNanos(&last, base))
+	assert.Equal(t, base+1, nextSlidingWindowNanos(&last, base))
+	assert.Equal(t, base+2, nextSlidingWindowNanos(&last, base-500))
+	assert.Equal(t, base+100, nextSlidingWindowNanos(&last, base+100))
+
+	backwardStep := base - int64(5*time.Second)
+	assert.Equal(t, backwardStep, nextSlidingWindowNanos(&last, backwardStep))
+	assert.Equal(t, backwardStep+1, nextSlidingWindowNanos(&last, backwardStep))
+}
+
+func TestSlidingWindowTTLSec(t *testing.T) {
+	for _, tt := range []struct {
+		window time.Duration
+		want   int64
+	}{
+		{window: -5 * time.Second, want: 1},
+		{window: 0, want: 1},
+		{window: 200 * time.Millisecond, want: 2},
+		{window: time.Second, want: 2},
+		{window: 1500 * time.Millisecond, want: 3},
+		{window: 10 * time.Second, want: 11},
+		{window: time.Duration(math.MaxInt64) - 1500*time.Millisecond, want: 9223372037},
+	} {
+		t.Run(tt.window.String(), func(t *testing.T) {
+			assert.Equal(t, tt.want, slidingWindowTTLSec(tt.window))
 		})
 	}
 }

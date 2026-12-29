@@ -145,9 +145,13 @@ multiple Redis instances to be able to scale out the shared storage.
 The ratelimit algorithm is a sliding window and makes use of the
 following Redis commands:
 
+- [EVALSHA](https://redis.io/commands/evalsha),
+- [EVAL](https://redis.io/commands/eval),
 - [ZREMRANGEBYSCORE](https://redis.io/commands/zremrangebyscore),
+- [ZSCORE](https://redis.io/commands/zscore),
 - [ZCARD](https://redis.io/commands/zcard),
-- [ZADD](https://redis.io/commands/zadd) and
+- [ZADD](https://redis.io/commands/zadd),
+- [EXPIRE](https://redis.io/commands/expire) and
 - [ZRANGEBYSCORE](https://redis.io/commands/zrangebyscore)
 
 ![Picture showing Skipper with Redis based swarm and ratelimit](../img/redis-and-cluster-ratelimit.svg)
@@ -208,9 +212,13 @@ able to scale out the shared rate limit storage.
 The ratelimit algorithm is a sliding window and makes use of the
 following Valkey commands:
 
+- [EVALSHA](https://valkey.io/commands/evalsha),
+- [EVAL](https://valkey.io/commands/eval),
 - [ZREMRANGEBYSCORE](https://valkey.io/commands/zremrangebyscore),
+- [ZSCORE](https://valkey.io/commands/zscore),
 - [ZCARD](https://valkey.io/commands/zcard),
-- [ZADD](https://valkey.io/commands/zadd) and
+- [ZADD](https://valkey.io/commands/zadd),
+- [EXPIRE](https://valkey.io/commands/expire) and
 - [ZRANGEBYSCORE](https://valkey.io/commands/zrangebyscore)
 
 ![Picture showing Skipper with Valkey based swarm and ratelimit](../img/valkey-and-cluster-ratelimit.svg)
