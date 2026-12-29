@@ -2,8 +2,12 @@ package ratelimit
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/AlexanderYastrebov/noleak"
 )
 
 // no checks, used for race detector
@@ -116,4 +120,24 @@ func TestCheck(t *testing.T) {
 			t.Fatalf("First request to another host should be rate limited: %d", i)
 		}
 	})
+}
+
+func TestRegistryClose(t *testing.T) {
+	noleak.Check(t)
+	s := Settings{Type: ClientRatelimit, MaxHits: 1, TimeWindow: time.Minute, CleanInterval: time.Hour}
+	r := NewRegistry(s)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+
+	var wg sync.WaitGroup
+	wg.Go(r.Close)
+	wg.Go(func() { r.Check(req) })
+	wg.Go(func() { r.Get(Settings{Type: ServiceRatelimit, MaxHits: 1, TimeWindow: time.Minute}) })
+	wg.Wait()
+
+	if _, retry := r.Check(req); retry == 0 {
+		t.Error("expected second request to be rate limited")
+	}
+	s.MaxHits++
+	r.Get(s)
+	r.Close()
 }

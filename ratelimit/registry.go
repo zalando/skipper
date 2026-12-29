@@ -26,6 +26,7 @@ type Registry struct {
 	lookup     map[Settings]*Ratelimit
 	redisRing  *net.RedisRingClient
 	valkeyRing *net.ValkeyRingClient
+	closed     bool
 	ownRing    bool // true only when this registry created the ring
 }
 
@@ -120,7 +121,9 @@ func NewRatelimitRegistryValkey(ring *net.ValkeyRingClient, settings ...Settings
 	return r
 }
 
-// Close teardown Registry and dependent resources
+// Close stops the cleanup goroutines and closes any owned ring.
+// Lookups still share limiters, but those created after shutdown are closed
+// before they are returned.
 func (r *Registry) Close() {
 	r.once.Do(func() {
 		if r.ownRing {
@@ -131,11 +134,19 @@ func (r *Registry) Close() {
 				r.valkeyRing.Close()
 			}
 		}
+		r.Lock()
+		defer r.Unlock()
+		r.closed = true
 		for _, rl := range r.lookup {
 			rl.Close()
 		}
 	})
 }
+
+type closedLimiter struct{ limiter }
+
+// The client limiter closes its quit channel on every Close call.
+func (closedLimiter) Close() {}
 
 func (r *Registry) get(s Settings) *Ratelimit {
 	r.Lock()
@@ -144,6 +155,10 @@ func (r *Registry) get(s Settings) *Ratelimit {
 	rl, ok := r.lookup[s]
 	if !ok {
 		rl = newRatelimit(s, r.redisRing, r.valkeyRing)
+		if r.closed {
+			rl.Close()
+			rl.impl = closedLimiter{rl.impl}
+		}
 		r.lookup[s] = rl
 	}
 
