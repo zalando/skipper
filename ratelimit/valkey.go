@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/valkey-io/valkey-go"
 	"github.com/zalando/skipper/metrics"
 	"github.com/zalando/skipper/net"
 	"go.opentelemetry.io/otel/attribute"
@@ -21,10 +23,14 @@ type clusterLimitValkey struct {
 	typ        string
 	group      string
 	maxHits    int64
+	maxHitsStr string
 	window     time.Duration
+	ttlSecStr  string
+	script     *valkey.Lua
 	ringClient *net.ValkeyRingClient
 	metrics    metrics.Metrics
 	sometimes  rate.Sometimes
+	lastNanos  atomic.Int64
 }
 
 const (
@@ -52,12 +58,16 @@ func newClusterRateLimiterValkey(s Settings, r *net.ValkeyRingClient, group stri
 		return nil
 	}
 
+	maxHits := int64(s.MaxHits)
 	rl := &clusterLimitValkey{
 		failClosed: s.FailClosed,
 		typ:        s.Type.String(),
 		group:      group,
-		maxHits:    int64(s.MaxHits),
+		maxHits:    maxHits,
+		maxHitsStr: strconv.FormatInt(maxHits, 10),
 		window:     s.TimeWindow,
+		ttlSecStr:  strconv.FormatInt(slidingWindowTTLSec(s.TimeWindow), 10),
+		script:     net.NewScript(slidingWindowScript),
 		ringClient: r,
 		metrics:    metrics.Default,
 		sometimes:  rate.Sometimes{First: 3, Interval: 1 * time.Second},
@@ -103,10 +113,8 @@ func (c *clusterLimitValkey) commonAttributes() []attribute.KeyValue {
 //
 // Performance considerations:
 //
-// In case of deny it will use ZREMRANGEBYSCORE and ZCARD commands in
-// one pipeline to remove old items in the list of hits.
-// In case of allow it will additionally use ZADD with a second
-// roundtrip.
+// Executes ZREMRANGEBYSCORE, ZCARD, conditional ZADD, and EXPIRE atomically
+// in a single Valkey Lua script roundtrip (EVALSHA).
 //
 // Uses provided context for creating an OpenTelemetry span.
 func (c *clusterLimitValkey) Allow(ctx context.Context, clearText string) bool {
@@ -150,37 +158,30 @@ func (c *clusterLimitValkey) allow(ctx context.Context, clearText string) (bool,
 	key := c.prefixKey(s)
 
 	now := time.Now()
-	nowNanos := now.UnixNano()
-	clearBefore := fmt.Sprintf("%d", now.Add(-c.window).UnixNano())
+	nowNanos := nextSlidingWindowNanos(&c.lastNanos, now.UnixNano())
+	clearBefore := now.Add(-c.window).UnixNano()
+	nowStr := strconv.FormatInt(nowNanos, 10)
 
-	// drop all elements of the set which occurred before one interval ago.
-	_, err := c.ringClient.ZRemRangeByScore(ctx, key, "0.0", clearBefore)
+	msg, err := c.ringClient.RunScript(
+		ctx,
+		c.script,
+		[]string{key},
+		strconv.FormatInt(clearBefore, 10),
+		c.maxHitsStr,
+		nowStr,
+		nowStr,
+		c.ttlSecStr,
+	)
 	if err != nil {
 		return false, err
 	}
 
-	// get cardinality
-	count, err := c.ringClient.ZCard(ctx, key)
+	allowed, err := msg.ToInt64()
 	if err != nil {
 		return false, err
 	}
 
-	// we increase later with ZAdd, so max-1
-	if count >= c.maxHits {
-		return false, nil
-	}
-
-	_, err = c.ringClient.ZAdd(ctx, key, fmt.Sprintf("%d", nowNanos), float64(nowNanos))
-	if err != nil {
-		return false, err
-	}
-
-	_, err = c.ringClient.Expire(ctx, key, c.window+time.Second)
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return allowed == 1, nil
 }
 
 // Close cannot decide to teardown valkey ring, because it is not the

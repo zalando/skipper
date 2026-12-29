@@ -3,7 +3,6 @@ package ratelimit
 import (
 	"bytes"
 	"fmt"
-	"io"
 	stdnet "net"
 	"strings"
 	"sync"
@@ -24,16 +23,16 @@ func containsRespCommand(data []byte, cmd string) bool {
 }
 
 type respFaultProxy struct {
-	ln               stdnet.Listener
-	target           string
-	onClient         func([]byte) (drop bool)
-	afterClientWrite func([]byte)
-	wg               sync.WaitGroup
-	mu               sync.Mutex
-	conns            []stdnet.Conn
+	ln       stdnet.Listener
+	target   string
+	onClient func([]byte) (drop bool)
+	onServer func([]byte) (drop bool)
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	conns    []stdnet.Conn
 }
 
-func newRespFaultProxy(t *testing.T, target string, onClient func([]byte) bool, afterClientWrite func([]byte)) *respFaultProxy {
+func newRespFaultProxy(t *testing.T, target string, onClient func([]byte) bool, onServer func([]byte) bool) *respFaultProxy {
 	t.Helper()
 
 	ln, err := stdnet.Listen("tcp", "127.0.0.1:0")
@@ -42,10 +41,10 @@ func newRespFaultProxy(t *testing.T, target string, onClient func([]byte) bool, 
 	}
 
 	p := &respFaultProxy{
-		ln:               ln,
-		target:           target,
-		onClient:         onClient,
-		afterClientWrite: afterClientWrite,
+		ln:       ln,
+		target:   target,
+		onClient: onClient,
+		onServer: onServer,
 	}
 
 	p.wg.Add(1)
@@ -87,7 +86,23 @@ func (p *respFaultProxy) acceptLoop() {
 			defer p.wg.Done()
 			defer clientConn.Close()
 			defer serverConn.Close()
-			_, _ = io.Copy(clientConn, serverConn)
+
+			buf := make([]byte, 4096)
+			for {
+				n, err := serverConn.Read(buf)
+				if n > 0 {
+					chunk := buf[:n]
+					if p.onServer != nil && p.onServer(chunk) {
+						return
+					}
+					if _, werr := clientConn.Write(chunk); werr != nil {
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
 		}()
 
 		go func() {
@@ -105,9 +120,6 @@ func (p *respFaultProxy) acceptLoop() {
 					}
 					if _, werr := serverConn.Write(chunk); werr != nil {
 						return
-					}
-					if p.afterClientWrite != nil {
-						p.afterClientWrite(chunk)
 					}
 				}
 				if err != nil {

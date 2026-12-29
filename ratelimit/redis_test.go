@@ -570,6 +570,10 @@ func Test_clusterLimitRedis_AllowNoPersistentKeyOnExpireFailure(t *testing.T) {
 			reqCtx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
+			var armed atomic.Bool
+			var cancelOnReply atomic.Bool
+			var canceled atomic.Bool
+
 			isStandaloneExpire := func(data []byte) bool {
 				if containsRespCommand(data, "eval") || containsRespCommand(data, "evalsha") {
 					return false
@@ -577,24 +581,29 @@ func Test_clusterLimitRedis_AllowNoPersistentKeyOnExpireFailure(t *testing.T) {
 				return containsRespCommand(data, "expire") || containsRespCommand(data, "pexpire")
 			}
 
-			var afterWrite func([]byte)
-			if tt.cancelOnCommand {
-				afterWrite = func(data []byte) {
-					if containsRespCommand(data, "eval") || containsRespCommand(data, "evalsha") {
-						cancel()
-					}
-				}
-			}
-
 			proxy := newRespFaultProxy(t, redisAddr, func(data []byte) bool {
+				if !armed.Load() {
+					return false
+				}
 				if isStandaloneExpire(data) {
 					if tt.cancelOnCommand {
+						canceled.Store(true)
 						cancel()
 					}
 					return true
 				}
+				if tt.cancelOnCommand && containsRespCommand(data, "evalsha") {
+					cancelOnReply.Store(true)
+				}
 				return false
-			}, afterWrite)
+			}, func(_ []byte) bool {
+				if cancelOnReply.CompareAndSwap(true, false) {
+					canceled.Store(true)
+					cancel()
+					return true
+				}
+				return false
+			})
 
 			ringClient := net.NewRedisRingClient(&net.RedisOptions{Addrs: []string{proxy.Addr()}})
 			defer ringClient.Close()
@@ -606,18 +615,82 @@ func Test_clusterLimitRedis_AllowNoPersistentKeyOnExpireFailure(t *testing.T) {
 				Group:      "ttl-leak",
 			}, ringClient, "ttl-leak")
 
+			if tt.cancelOnCommand {
+				require.True(t, c.Allow(context.Background(), "warmup-"+tt.name))
+			}
+			armed.Store(true)
+
 			clearText := "transient-client-" + tt.name
 			_ = c.Allow(reqCtx, clearText)
+			if tt.cancelOnCommand {
+				assert.True(t, canceled.Load(), "expected proxy to cancel context mid-flight")
+			}
 
 			fullKey := c.prefixKey(getHashedKey(clearText))
 			pttl, err := rdb.Do(context.Background(), "PTTL", fullKey).Int64()
 			require.NoError(t, err)
-
-			if pttl != -2 {
-				assert.Greater(t, pttl, int64(0), "key %s leaked with persistent TTL=%d", fullKey, pttl)
-			}
+			assert.Greater(t, pttl, int64(0), "key %s missing or leaked with persistent TTL=%d", fullKey, pttl)
 		})
 	}
+}
+
+func Test_clusterLimitRedis_AllowRetryAfterLostReply(t *testing.T) {
+	redisAddr, done := redistest.NewTestRedis(t)
+	defer done()
+
+	rdb := newInspectorRedisClient(t, redisAddr)
+
+	var armed atomic.Bool
+	var dropNextReply atomic.Bool
+	var dropped atomic.Int64
+	var evalshaCalls atomic.Int64
+
+	proxy := newRespFaultProxy(t, redisAddr, func(data []byte) bool {
+		if armed.Load() && containsRespCommand(data, "evalsha") {
+			if evalshaCalls.Add(1) == 1 {
+				dropNextReply.Store(true)
+			}
+		}
+		return false
+	}, func(_ []byte) bool {
+		if dropNextReply.CompareAndSwap(true, false) {
+			dropped.Add(1)
+			return true
+		}
+		return false
+	})
+
+	ringClient := net.NewRedisRingClient(&net.RedisOptions{Addrs: []string{proxy.Addr()}})
+	defer ringClient.Close()
+
+	c := newClusterRateLimiterRedis(Settings{
+		Type:       ClusterClientRatelimit,
+		MaxHits:    1,
+		TimeWindow: 10 * time.Second,
+		Group:      "retry-lost-reply",
+	}, ringClient, "retry-lost-reply")
+
+	require.True(t, c.Allow(context.Background(), "warmup"))
+	armed.Store(true)
+
+	allowed, err := c.allow(context.Background(), "retry-client")
+	require.NoError(t, err)
+	assert.True(t, allowed)
+	assert.Equal(t, int64(1), dropped.Load())
+	assert.Equal(t, int64(2), evalshaCalls.Load())
+
+	fullKey := c.prefixKey(getHashedKey("retry-client"))
+	card, err := rdb.ZCard(context.Background(), fullKey).Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), card)
+
+	pttl, err := rdb.Do(context.Background(), "PTTL", fullKey).Int64()
+	require.NoError(t, err)
+	assert.Greater(t, pttl, int64(0))
+
+	allowed, err = c.allow(context.Background(), "retry-client")
+	require.NoError(t, err)
+	assert.False(t, allowed)
 }
 
 func Test_clusterLimitRedis_AllowTTLAndEdgeCases(t *testing.T) {
@@ -628,7 +701,7 @@ func Test_clusterLimitRedis_AllowTTLAndEdgeCases(t *testing.T) {
 	ringClient := net.NewRedisRingClient(&net.RedisOptions{Addrs: []string{redisAddr}})
 	defer ringClient.Close()
 
-	t.Run("sub-second window sets TTL and expires", func(t *testing.T) {
+	t.Run("sub-second window sets rounded-up TTL and expires", func(t *testing.T) {
 		c := newClusterRateLimiterRedis(Settings{
 			Type:       ClusterClientRatelimit,
 			MaxHits:    5,
@@ -641,12 +714,13 @@ func Test_clusterLimitRedis_AllowTTLAndEdgeCases(t *testing.T) {
 		fullKey := c.prefixKey(getHashedKey("client-subsec"))
 		pttl, err := rdb.Do(context.Background(), "PTTL", fullKey).Int64()
 		require.NoError(t, err)
-		assert.Greater(t, pttl, int64(0))
+		assert.Greater(t, pttl, int64(1000))
+		assert.LessOrEqual(t, pttl, int64(2000))
 
 		require.Eventually(t, func() bool {
 			v, err := rdb.Do(context.Background(), "PTTL", fullKey).Int64()
 			return err == nil && v == -2
-		}, 3*time.Second, 50*time.Millisecond)
+		}, 3500*time.Millisecond, 50*time.Millisecond)
 	})
 
 	t.Run("maxHits zero creates no key", func(t *testing.T) {
@@ -665,7 +739,7 @@ func Test_clusterLimitRedis_AllowTTLAndEdgeCases(t *testing.T) {
 		assert.Equal(t, int64(-2), pttl)
 	})
 
-	t.Run("concurrent burst keeps Oldest and RetryAfter valid", func(t *testing.T) {
+	t.Run("old and new writers interoperate for Oldest and RetryAfter", func(t *testing.T) {
 		c := newClusterRateLimiterRedis(Settings{
 			Type:       ClusterClientRatelimit,
 			MaxHits:    10,
@@ -673,21 +747,65 @@ func Test_clusterLimitRedis_AllowTTLAndEdgeCases(t *testing.T) {
 			Group:      "oldest-burst",
 		}, ringClient, "oldest-burst")
 
-		now := time.Now()
+		oldTs := time.Now().Add(-time.Second).UnixNano()
+		fullKey := c.prefixKey(getHashedKey("client-burst"))
+		_, err := ringClient.ZAdd(context.Background(), fullKey, oldTs, float64(oldTs))
+		require.NoError(t, err)
+
+		beforeNew := time.Now()
+		var allowed atomic.Int64
 		var wg sync.WaitGroup
-		for range 10 {
+		for range 5 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_ = c.Allow(context.Background(), "client-burst")
+				if c.Allow(context.Background(), "client-burst") {
+					allowed.Add(1)
+				}
 			}()
 		}
 		wg.Wait()
+		require.Equal(t, int64(5), allowed.Load())
 
 		oldest := c.Oldest("client-burst")
-		assert.False(t, oldest.IsZero())
-		assert.WithinDuration(t, now, oldest, 2*time.Second)
-		assert.Greater(t, c.RetryAfter("client-burst"), 0)
+		assert.Equal(t, time.Unix(0, oldTs), oldest)
+		retryAfter := c.RetryAfter("client-burst")
+		assert.GreaterOrEqual(t, retryAfter, 4)
+		assert.LessOrEqual(t, retryAfter, 5)
+
+		_, err = ringClient.ZRem(context.Background(), fullKey, oldTs)
+		require.NoError(t, err)
+
+		newOldest := c.Oldest("client-burst")
+		assert.False(t, newOldest.IsZero())
+		assert.WithinDuration(t, beforeNew, newOldest, time.Second)
+		assert.Equal(t, 5, c.RetryAfter("client-burst"))
+	})
+
+	t.Run("respects maxmemory OOM on new key", func(t *testing.T) {
+		c := newClusterRateLimiterRedis(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    5,
+			TimeWindow: 10 * time.Second,
+			Group:      "oom",
+		}, ringClient, "oom")
+
+		require.True(t, c.Allow(context.Background(), "warmup-oom"))
+
+		require.NoError(t, rdb.ConfigSet(context.Background(), "maxmemory-policy", "noeviction").Err())
+		require.NoError(t, rdb.ConfigSet(context.Background(), "maxmemory", "1").Err())
+		t.Cleanup(func() {
+			_ = rdb.ConfigSet(context.Background(), "maxmemory", "0").Err()
+		})
+
+		_, err := c.allow(context.Background(), "client-oom")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "OOM")
+
+		fullKey := c.prefixKey(getHashedKey("client-oom"))
+		card, err := rdb.ZCard(context.Background(), fullKey).Result()
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), card)
 	})
 }
 

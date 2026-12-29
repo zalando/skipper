@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -22,9 +23,12 @@ type clusterLimitRedis struct {
 	group      string
 	maxHits    int64
 	window     time.Duration
+	ttlSec     int64
+	script     *net.RedisScript
 	ringClient *net.RedisRingClient
 	metrics    metrics.Metrics
 	sometimes  rate.Sometimes
+	lastNanos  atomic.Int64
 }
 
 const (
@@ -58,6 +62,8 @@ func newClusterRateLimiterRedis(s Settings, r *net.RedisRingClient, group string
 		group:      group,
 		maxHits:    int64(s.MaxHits),
 		window:     s.TimeWindow,
+		ttlSec:     slidingWindowTTLSec(s.TimeWindow),
+		script:     r.NewScript(slidingWindowScript),
 		ringClient: r,
 		metrics:    metrics.Default,
 		sometimes:  rate.Sometimes{First: 3, Interval: 1 * time.Second},
@@ -103,10 +109,8 @@ func (c *clusterLimitRedis) commonAttributes() []attribute.KeyValue {
 //
 // Performance considerations:
 //
-// In case of deny it will use ZREMRANGEBYSCORE and ZCARD commands in
-// one pipeline to remove old items in the list of hits.
-// In case of allow it will additionally use ZADD with a second
-// roundtrip.
+// Executes ZREMRANGEBYSCORE, ZCARD, conditional ZADD, and EXPIRE atomically
+// in a single Redis Lua script roundtrip (EVALSHA).
 //
 // Uses provided context for creating an OpenTelemetry span.
 func (c *clusterLimitRedis) Allow(ctx context.Context, clearText string) bool {
@@ -150,37 +154,30 @@ func (c *clusterLimitRedis) allow(ctx context.Context, clearText string) (bool, 
 	key := c.prefixKey(s)
 
 	now := time.Now()
-	nowNanos := now.UnixNano()
+	nowNanos := nextSlidingWindowNanos(&c.lastNanos, now.UnixNano())
 	clearBefore := now.Add(-c.window).UnixNano()
+	nowStr := strconv.FormatInt(nowNanos, 10)
 
-	// drop all elements of the set which occurred before one interval ago.
-	_, err := c.ringClient.ZRemRangeByScore(ctx, key, 0.0, float64(clearBefore))
+	res, err := c.ringClient.RunScript(
+		ctx,
+		c.script,
+		[]string{key},
+		strconv.FormatInt(clearBefore, 10),
+		c.maxHits,
+		nowStr,
+		nowStr,
+		c.ttlSec,
+	)
 	if err != nil {
 		return false, err
 	}
 
-	// get cardinality
-	count, err := c.ringClient.ZCard(ctx, key)
-	if err != nil {
-		return false, err
+	allowed, ok := res.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected redis script result type %T", res)
 	}
 
-	// we increase later with ZAdd, so max-1
-	if count >= c.maxHits {
-		return false, nil
-	}
-
-	_, err = c.ringClient.ZAdd(ctx, key, nowNanos, float64(nowNanos))
-	if err != nil {
-		return false, err
-	}
-
-	_, err = c.ringClient.Expire(ctx, key, c.window+time.Second)
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return allowed == 1, nil
 }
 
 // Close cannot decide to teardown redis ring, because it is not the
