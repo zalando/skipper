@@ -4336,7 +4336,9 @@ carries unrelated cookies and would fragment the cache on every one of them:
 **Cache key**
 
 The key is derived from route ID + scheme + host + path + query string,
-hashed with SHA-256 for uniform shard distribution.
+hashed with SHA-256 for uniform shard distribution. The path is taken in the
+escaped form that is forwarded upstream, so request targets that only differ in
+percent-encoding, such as `/a%2Fb` and `/a/b`, get separate entries.
 Route ID is included so entries from different routes never collide when sharing
 the same storage instance. Additional request headers can be folded in via
 `keyHeaders`. Without `keyHeaders`, all requests to the same path share one
