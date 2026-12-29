@@ -444,7 +444,7 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 	var err error
 	if reqDir.onlyIfCached {
 		entry, err = f.storage.Get(ctx.Request().Context(), key)
-		if err != nil || entry == nil || !entry.IsUsable(time.Now()) {
+		if err != nil || entry == nil || !entry.IsUsable(time.Now()) || varyUncacheable(entry.Header.Get("Vary"), f.keyHeaders) {
 			ctx.Serve(&http.Response{
 				StatusCode: http.StatusGatewayTimeout,
 				Header:     http.Header{cacheStatusHeader: {cacheStatusMiss}},
@@ -464,6 +464,15 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 		entry, err = f.storage.Get(ctx.Request().Context(), key)
 	}
 	if err != nil || entry == nil {
+		f.coalesce(ctx, key)
+		return
+	}
+	// An entry written before Vary was checked (e.g. by an older version into a
+	// shared L2) must not be served: drop it and fetch.
+	if varyUncacheable(entry.Header.Get("Vary"), f.keyHeaders) {
+		if err := f.storage.Delete(ctx.Request().Context(), key); err != nil {
+			log.WithError(err).Warn("cache: Delete failed (uncacheable vary)")
+		}
 		f.coalesce(ctx, key)
 		return
 	}
@@ -560,11 +569,12 @@ func (f *cacheFilter) Request(ctx filters.FilterContext) {
 // before f.fetch() (so a 5xx result can't overwrite it first), and what's
 // needed to decide whether a follower may reuse the leader's entry.
 type coalesceResult struct {
-	entry     *Entry
-	stored    *Entry        // snapshot before fetch; nil if no eligible stale-if-error entry existed
-	storeable bool          // storeDecision's verdict for entry; also gates sharing with non-leader waiters
-	varyNames []string      // Vary header names from entry's response, for in-memory follower matching
-	leaderReq *http.Request // the exact *http.Request that was actually fetched
+	entry           *Entry
+	stored          *Entry        // snapshot before fetch; nil if no eligible stale-if-error entry existed
+	storeable       bool          // storeDecision's verdict for entry; also gates sharing with non-leader waiters
+	varyNames       []string      // Vary header names from entry's response, for in-memory follower matching
+	varyUncacheable bool          // Vary is * or names a header outside keyHeaders and the allow-list
+	leaderReq       *http.Request // the exact *http.Request that was actually fetched
 }
 
 // Checks if this response can be persisted, or handed to a party
@@ -637,6 +647,11 @@ func (f *cacheFilter) coalesce(ctx filters.FilterContext, key string) {
 
 		directives := parseCacheControl(resp.Header)
 		ttl, shouldStore := f.storeDecision(req, resp.StatusCode, resp.Header, directives)
+		varyNames := parseVaryNames(resp.Header.Get("Vary"))
+		uncacheableVary := varyUncacheable(resp.Header.Get("Vary"), f.keyHeaders)
+		if uncacheableVary {
+			shouldStore = false
+		}
 		swr := f.resolveSWR(resp.StatusCode, directives)
 		cia := correctedInitialAge(requestTime, responseTime, resp.Header)
 		coalescedHeader := resp.Header.Clone()
@@ -655,16 +670,37 @@ func (f *cacheFilter) coalesce(ctx filters.FilterContext, key string) {
 			ResponseTime:         responseTime,
 		}
 		if shouldStore {
-			if err := f.storage.Set(context.Background(), key, entry); err != nil {
+			// Store under the Vary-derived key, as Response() does, so a response
+			// that varies is only served to requests with the same Vary values.
+			storeKey := key
+			baseKey, _ := ctx.StateBag()[stateBagBaseKey].(string)
+			if baseKey == "" {
+				baseKey = key
+			}
+			if key == baseKey && len(varyNames) > 0 {
+				storeKey = varyKey(baseKey, req, varyNames)
+				sentinel := &Entry{
+					CreatedAt:            responseTime,
+					TTL:                  ttl,
+					StaleWhileRevalidate: swr,
+					VaryHeaders:          varyNames,
+				}
+				if err := f.storage.Set(context.Background(), "vary:"+baseKey, sentinel); err != nil {
+					log.WithError(err).Warn("cache: Set failed (vary sentinel)")
+				}
+				entry.VaryHeaders = varyNames
+			}
+			if err := f.storage.Set(context.Background(), storeKey, entry); err != nil {
 				log.WithError(err).Warn("cache: Set failed (cold-miss store)")
 			}
 		}
 		return &coalesceResult{
-			entry:     entry,
-			stored:    sieStored,
-			storeable: shouldStore,
-			varyNames: parseVaryNames(resp.Header.Get("Vary")),
-			leaderReq: req,
+			entry:           entry,
+			stored:          sieStored,
+			storeable:       shouldStore,
+			varyNames:       varyNames,
+			varyUncacheable: uncacheableVary,
+			leaderReq:       req,
 		}, nil
 	})
 
@@ -706,7 +742,11 @@ func (f *cacheFilter) coalesce(ctx filters.FilterContext, key string) {
 		// independently.
 		sameVaryDimension := len(cr.varyNames) > 0 && varyKey("", req, cr.varyNames) == varyKey("", cr.leaderReq, cr.varyNames)
 		identityMatchesLeader := len(f.keyHeaders) > 0 || sameVaryDimension
-		if req != cr.leaderReq && !cr.storeable && !identityMatchesLeader {
+		share := !cr.varyUncacheable && (cr.storeable || identityMatchesLeader)
+		if len(cr.varyNames) > 0 && !sameVaryDimension {
+			share = false
+		}
+		if req != cr.leaderReq && !share {
 			f.metrics.IncCounter("cache.coalesce_bypass")
 			if p, ok := f.metrics.(interface{ IncCacheResult(string, string) }); ok {
 				p.IncCacheResult("coalesce_bypass", "n/a")
@@ -832,9 +872,9 @@ func (f *cacheFilter) Response(ctx filters.FilterContext) {
 	tagSpan(ctx, cacheStatusMiss, -1)
 	f.metrics.IncCounter("cache.miss")
 
-	// Vary: * means every response is unique — never cache.
+	// Vary: *, or a Vary name outside keyHeaders and the allow-list, is uncacheable.
 	varyHeader := rsp.Header.Get("Vary")
-	if varyHeader == "*" {
+	if varyUncacheable(varyHeader, f.keyHeaders) {
 		return
 	}
 
@@ -1082,6 +1122,13 @@ func (f *cacheFilter) doRevalidate(key string, req *http.Request, backendURL, ou
 
 		directives := parseCacheControl(responseHeader)
 		ttl, shouldStore := f.storeDecision(req, statusCode, responseHeader, directives)
+		if varyUncacheable(responseHeader.Get("Vary"), f.keyHeaders) {
+			// The refreshed response can no longer be shared; drop the stale entry.
+			if err := f.storage.Delete(context.Background(), key); err != nil {
+				log.WithError(err).Warn("cache: Delete failed (uncacheable vary, revalidation)")
+			}
+			return nil, nil
+		}
 		if !shouldStore {
 			return nil, nil
 		}
@@ -1416,6 +1463,27 @@ func stripHopByHop(h http.Header) {
 	for name := range hopByHopHeaders {
 		h.Del(name)
 	}
+}
+
+// varyUncacheable reports whether varyHeader prevents storing or sharing a
+// response. "*" is always uncacheable. Any other name must be in keyHeaders or
+// be Accept-Encoding, so a gzip body is keyed rather than served to a client
+// that did not ask for gzip.
+func varyUncacheable(varyHeader string, keyHeaders []string) bool {
+	for _, name := range parseVaryNames(varyHeader) {
+		if name == "*" {
+			return true
+		}
+		if name == "Accept-Encoding" {
+			continue
+		}
+		if !slices.ContainsFunc(keyHeaders, func(h string) bool {
+			return http.CanonicalHeaderKey(h) == name
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseVaryNames(varyHeader string) []string {

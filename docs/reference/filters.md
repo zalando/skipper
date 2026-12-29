@@ -4373,8 +4373,11 @@ matching the same key. It has no awareness of other filters in the chain.
   unsafe response if its identity is already proven to match: either
   `keyHeaders` puts every request on this key under the same values (only as
   reliable as the operator's own `keyHeaders` choice — a header left out of
-  it isn't covered), or the response's own `Vary` header names a dimension
-  both requests match on exactly. Otherwise each request fetches
+  it isn't covered), or the response's own `Vary` header names an
+  allow-listed dimension both requests match on exactly. `Vary: *` is never
+  stored or shared. A `Vary` name outside `keyHeaders` and the allow-list
+  (`Accept-Encoding`) is also uncacheable, so a gzip body is not served to a
+  client that did not ask for gzip. Otherwise each request fetches
   independently, and independent fetches aren't coalesced with each other
   either — so "coalesced into a single upstream fetch" (above) is not an
   absolute guarantee: a burst of N concurrent requests that all turn out
