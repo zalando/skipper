@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/valkey-io/valkey-go"
 	"github.com/zalando/skipper/metrics/metricstest"
 	"github.com/zalando/skipper/net"
 	"github.com/zalando/skipper/net/valkeytest"
@@ -493,3 +496,268 @@ func TestFailOpenOnValkeyError(t *testing.T) {
 	})
 }
 */
+
+func newInspectorValkeyClient(t *testing.T, addr string) valkey.Client {
+	t.Helper()
+	vdb, err := valkey.NewClient(valkey.ClientOption{
+		InitAddress:  []string{addr},
+		DisableRetry: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(vdb.Close)
+	return vdb
+}
+
+func Test_clusterLimitValkey_AllowConcurrent(t *testing.T) {
+	valkeyAddr, done := valkeytest.NewTestValkey(t)
+	defer done()
+
+	vdb := newInspectorValkeyClient(t, valkeyAddr)
+	ringClient, err := net.NewValkeyRingClient(&net.ValkeyOptions{Addrs: []string{valkeyAddr}})
+	require.NoError(t, err)
+	defer ringClient.Close()
+
+	const (
+		maxHits = 2
+		workers = 20
+		rounds  = 10
+	)
+
+	c := newClusterRateLimiterValkey(Settings{
+		Type:       ClusterServiceRatelimit,
+		MaxHits:    maxHits,
+		TimeWindow: 10 * time.Second,
+		Group:      "concurrent",
+	}, ringClient, "concurrent")
+
+	for round := range rounds {
+		key := fmt.Sprintf("client-%d", round)
+		start := make(chan struct{})
+		var allowed atomic.Int64
+		var wg sync.WaitGroup
+
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if c.Allow(context.Background(), key) {
+					allowed.Add(1)
+				}
+			}()
+		}
+
+		close(start)
+		wg.Wait()
+
+		fullKey := c.prefixKey(getHashedKey(key))
+		card, err := vdb.Do(context.Background(), vdb.B().Zcard().Key(fullKey).Build()).AsInt64()
+		require.NoError(t, err)
+
+		assert.Equal(t, int64(maxHits), allowed.Load(), "round %d admitted more than maxHits", round)
+		assert.Equal(t, int64(maxHits), card, "round %d ZCARD exceeded maxHits", round)
+	}
+}
+
+func Test_clusterLimitValkey_AllowNoPersistentKeyOnExpireFailure(t *testing.T) {
+	valkeyAddr, done := valkeytest.NewTestValkey(t)
+	defer done()
+
+	vdb := newInspectorValkeyClient(t, valkeyAddr)
+
+	tests := []struct {
+		name            string
+		cancelOnCommand bool
+	}{
+		{
+			name:            "drop EXPIRE connection",
+			cancelOnCommand: false,
+		},
+		{
+			name:            "cancel context mid-flight",
+			cancelOnCommand: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reqCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			isStandaloneExpire := func(data []byte) bool {
+				if containsRespCommand(data, "eval") || containsRespCommand(data, "evalsha") {
+					return false
+				}
+				return containsRespCommand(data, "expire") || containsRespCommand(data, "pexpire")
+			}
+
+			var afterWrite func([]byte)
+			if tt.cancelOnCommand {
+				afterWrite = func(data []byte) {
+					if containsRespCommand(data, "eval") || containsRespCommand(data, "evalsha") {
+						cancel()
+					}
+				}
+			}
+
+			proxy := newRespFaultProxy(t, valkeyAddr, func(data []byte) bool {
+				if isStandaloneExpire(data) {
+					if tt.cancelOnCommand {
+						cancel()
+					}
+					return true
+				}
+				return false
+			}, afterWrite)
+
+			ringClient, err := net.NewValkeyRingClient(&net.ValkeyOptions{Addrs: []string{proxy.Addr()}})
+			require.NoError(t, err)
+			defer ringClient.Close()
+
+			c := newClusterRateLimiterValkey(Settings{
+				Type:       ClusterClientRatelimit,
+				MaxHits:    5,
+				TimeWindow: time.Second,
+				Group:      "ttl-leak",
+			}, ringClient, "ttl-leak")
+
+			clearText := "transient-client-" + tt.name
+			_ = c.Allow(reqCtx, clearText)
+
+			fullKey := c.prefixKey(getHashedKey(clearText))
+			pttl, err := vdb.Do(context.Background(), vdb.B().Pttl().Key(fullKey).Build()).AsInt64()
+			require.NoError(t, err)
+
+			if pttl != -2 {
+				assert.Greater(t, pttl, int64(0), "key %s leaked with persistent TTL=%d", fullKey, pttl)
+			}
+		})
+	}
+}
+
+func Test_clusterLimitValkey_AllowTTLAndEdgeCases(t *testing.T) {
+	valkeyAddr, done := valkeytest.NewTestValkey(t)
+	defer done()
+
+	vdb := newInspectorValkeyClient(t, valkeyAddr)
+	ringClient, err := net.NewValkeyRingClient(&net.ValkeyOptions{Addrs: []string{valkeyAddr}})
+	require.NoError(t, err)
+	defer ringClient.Close()
+
+	t.Run("sub-second window sets TTL and expires", func(t *testing.T) {
+		c := newClusterRateLimiterValkey(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    5,
+			TimeWindow: 200 * time.Millisecond,
+			Group:      "subsec",
+		}, ringClient, "subsec")
+
+		require.True(t, c.Allow(context.Background(), "client-subsec"))
+
+		fullKey := c.prefixKey(getHashedKey("client-subsec"))
+		pttl, err := vdb.Do(context.Background(), vdb.B().Pttl().Key(fullKey).Build()).AsInt64()
+		require.NoError(t, err)
+		assert.Greater(t, pttl, int64(0))
+
+		require.Eventually(t, func() bool {
+			v, err := vdb.Do(context.Background(), vdb.B().Pttl().Key(fullKey).Build()).AsInt64()
+			return err == nil && v == -2
+		}, 3*time.Second, 50*time.Millisecond)
+	})
+
+	t.Run("maxHits zero creates no key", func(t *testing.T) {
+		c := newClusterRateLimiterValkey(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    0,
+			TimeWindow: time.Second,
+			Group:      "zero",
+		}, ringClient, "zero")
+
+		assert.False(t, c.Allow(context.Background(), "client-zero"))
+
+		fullKey := c.prefixKey(getHashedKey("client-zero"))
+		pttl, err := vdb.Do(context.Background(), vdb.B().Pttl().Key(fullKey).Build()).AsInt64()
+		require.NoError(t, err)
+		assert.Equal(t, int64(-2), pttl)
+	})
+
+	t.Run("concurrent burst keeps Oldest and RetryAfter valid", func(t *testing.T) {
+		c := newClusterRateLimiterValkey(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    10,
+			TimeWindow: 5 * time.Second,
+			Group:      "oldest-burst",
+		}, ringClient, "oldest-burst")
+
+		now := time.Now()
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = c.Allow(context.Background(), "client-burst")
+			}()
+		}
+		wg.Wait()
+
+		oldest := c.Oldest("client-burst")
+		assert.False(t, oldest.IsZero())
+		assert.WithinDuration(t, now, oldest, 2*time.Second)
+		assert.Greater(t, c.RetryAfter("client-burst"), 0)
+	})
+}
+
+func Benchmark_clusterLimitValkey_AllowAndDeny(b *testing.B) {
+	valkeyAddr, done := valkeytest.NewTestValkey(b)
+	defer done()
+
+	ringClient, err := net.NewValkeyRingClient(&net.ValkeyOptions{Addrs: []string{valkeyAddr}})
+	require.NoError(b, err)
+	defer ringClient.Close()
+
+	b.Run("allow", func(b *testing.B) {
+		c := newClusterRateLimiterValkey(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    1_000_000,
+			TimeWindow: time.Minute,
+			Group:      "bench-allow",
+		}, ringClient, "bench-allow")
+
+		const keyCount = 1024
+		keys := make([]string, keyCount)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("client-%d", i)
+		}
+
+		ctx := context.Background()
+		i := 0
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if !c.Allow(ctx, keys[i&(keyCount-1)]) {
+				b.Fatal("expected allow")
+			}
+			i++
+		}
+	})
+
+	b.Run("deny", func(b *testing.B) {
+		c := newClusterRateLimiterValkey(Settings{
+			Type:       ClusterClientRatelimit,
+			MaxHits:    1,
+			TimeWindow: time.Minute,
+			Group:      "bench-deny",
+		}, ringClient, "bench-deny")
+
+		ctx := context.Background()
+		_ = c.Allow(ctx, "constant")
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if c.Allow(ctx, "constant") {
+				b.Fatal("expected deny")
+			}
+		}
+	})
+}
