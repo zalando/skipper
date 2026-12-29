@@ -5,9 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
+	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/proxy/proxytest"
 )
 
@@ -37,7 +39,7 @@ func getForwardedFor(headerValue string, prepend bool) []string {
 	return values
 }
 
-func createTest(prepend bool, test testItem) func(*testing.T) {
+func createTest(prepend, preserveOriginal bool, test testItem) func(*testing.T) {
 	return func(t *testing.T) {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Received-Forwarded-For", r.Header.Get("X-Forwarded-For"))
@@ -54,15 +56,21 @@ func createTest(prepend bool, test testItem) func(*testing.T) {
 
 		fr := make(filters.Registry)
 		fr.Register(spec)
-		proxy := proxytest.New(fr, &eskip.Route{
+
+		params := proxy.Params{CloseIdleConnsPeriod: -time.Second}
+		if preserveOriginal {
+			params.Flags = proxy.PreserveOriginal
+		}
+
+		p := proxytest.WithParams(fr, params, &eskip.Route{
 			Filters: []*eskip.Filter{{
 				Name: spec.Name(),
 			}},
 			Backend: backend.URL,
 		})
-		defer proxy.Close()
+		defer p.Close()
 
-		req, err := http.NewRequest("GET", proxy.URL, nil)
+		req, err := http.NewRequest("GET", p.URL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,12 +139,14 @@ func testItems() []testItem {
 
 func TestXForward(t *testing.T) {
 	for _, test := range testItems() {
-		t.Run(test.title, createTest(false, test))
+		t.Run(test.title, createTest(false, false, test))
+		t.Run(test.title+", preserve original", createTest(false, true, test))
 	}
 }
 
 func TestXForwardFirst(t *testing.T) {
 	for _, test := range testItems() {
-		t.Run(test.title, createTest(true, test))
+		t.Run(test.title, createTest(true, false, test))
+		t.Run(test.title+", preserve original", createTest(true, true, test))
 	}
 }
