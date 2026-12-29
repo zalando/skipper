@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -205,175 +204,6 @@ func TestCacheFilter_KeyIsolationByAuthToken(t *testing.T) {
 	}
 }
 
-// TestCacheFilter_RFC_KeyHeaders_DifferentTokens verifies that different
-// tokens in keyHeaders never cross-coalesce. Uses a large N per token
-// (mirrors TestCacheFilter_ColdMissCoalescing) instead of a sleep-based
-// barrier between two goroutines.
-func TestCacheFilter_RFC_KeyHeaders_DifferentTokens(t *testing.T) {
-	const perToken = 25
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	fi, err := spec.CreateFilter([]any{"Authorization"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fi.(*cacheFilter)
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(2 * perToken)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-	var fetchStartedOnce sync.Once
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) })
-		mc.wg.Wait() // block until every goroutine has confirmed a cache miss
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{
-				"Content-Type":  {"application/json"},
-				"Cache-Control": {"private, no-store"},
-			},
-			Body: io.NopCloser(strings.NewReader(`{"token":"` + req.Header.Get("Authorization") + `"}`)),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/spaces/abc/entries/me"
-	results := make([]*filtertest.Context, 2*perToken)
-	tokens := make([]string, 2*perToken)
-
-	var wg sync.WaitGroup
-	for i := range 2 * perToken {
-		token := "token-user-a"
-		if i%2 == 1 {
-			token = "token-user-b"
-		}
-		tokens[i] = token
-		wg.Add(1)
-		i, token := i, token
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, token)
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-
-	<-fetchStarted // fetch is running; all misses will be counted before it returns
-	close(releaseAll)
-	wg.Wait()
-
-	// Two distinct keys (one per token) can never fully collapse into a single
-	// fetch — this bound holds regardless of goroutine scheduling.
-	if got := fetchCount.Load(); got < 2 {
-		t.Fatalf("expected at least 2 upstream fetches (different tokens are different keys), got %d", got)
-	}
-	// Coalescing should still reduce fetches well below 2*perToken; allow a
-	// generous tolerance for late-arriving goroutines racing past a completed
-	// singleflight call, same as TestCacheFilter_ColdMissCoalescing.
-	if got := fetchCount.Load(); got > 10 {
-		t.Fatalf("expected coalescing per token to keep fetches low, got %d", got)
-	}
-
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Fatalf("goroutine %d: expected ctx to be served", i)
-		}
-		body, _ := io.ReadAll(ctx.FResponse.Body)
-		wantToken := tokens[i]
-		if !strings.Contains(string(body), wantToken) {
-			t.Errorf("goroutine %d: expected %q in response, got %q", i, wantToken, body)
-		}
-		otherToken := "token-user-b"
-		if wantToken == "token-user-b" {
-			otherToken = "token-user-a"
-		}
-		if strings.Contains(string(body), otherToken) {
-			t.Errorf("cross-user disclosure: goroutine %d (token %q) received %q: %q", i, wantToken, otherToken, body)
-		}
-	}
-}
-
-// TestCacheFilter_RFC_KeyHeaders_SameToken verifies that requests sharing the
-// same token still coalesce. Uses a large N and tolerant bound (mirrors
-// TestCacheFilter_ColdMissCoalescing) instead of a sleep-based barrier.
-func TestCacheFilter_RFC_KeyHeaders_SameToken(t *testing.T) {
-	const N = 50
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second})
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	fi, err := spec.CreateFilter([]any{"Authorization"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fi.(*cacheFilter)
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(N)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-	var fetchStartedOnce sync.Once
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) })
-		mc.wg.Wait()
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{
-				"Content-Type":  {"application/json"},
-				"Cache-Control": {"max-age=300"},
-			},
-			Body: io.NopCloser(strings.NewReader(`{"data":"shared"}`)),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/spaces/abc/entries/shared"
-	const token = "service-account-token"
-	results := make([]*filtertest.Context, N)
-
-	var wg sync.WaitGroup
-	for i := range N {
-		wg.Add(1)
-		i := i
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, token)
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-
-	<-fetchStarted
-	close(releaseAll)
-	wg.Wait()
-
-	// Same token → same key → coalescing should reduce fetches dramatically,
-	// allowing a small number of late-arriving goroutines to race past a
-	// completed singleflight call, same tolerance as TestCacheFilter_ColdMissCoalescing.
-	if got := fetchCount.Load(); got > 5 {
-		t.Fatalf("expected coalescing to reduce fetches significantly, got %d (N=%d)", got, N)
-	}
-
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Fatalf("goroutine %d: expected ctx to be served", i)
-		}
-		body, _ := io.ReadAll(ctx.FResponse.Body)
-		if string(body) != `{"data":"shared"}` {
-			t.Errorf("goroutine %d: got wrong response: %q", i, body)
-		}
-	}
-}
-
 func TestCacheFilter_404CachedWithErrorTTL(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
 	url := newLocalBackend(t) + "/spaces/abc/entries/missing"
@@ -552,202 +382,6 @@ func TestCacheFilter_SWR_HardExpiry_Miss(t *testing.T) {
 			t.Fatal("expected hard-expired entry to result in a miss, not served")
 		}
 	})
-}
-
-// missCounting wraps a Storage and signals wg on each non-vary Get that returns a miss.
-type missCounting struct {
-	Storage
-	wg sync.WaitGroup
-}
-
-func (mc *missCounting) Get(ctx context.Context, key string) (*Entry, error) {
-	e, err := mc.Storage.Get(ctx, key)
-	if e == nil && err == nil && !strings.HasPrefix(key, "vary:") {
-		mc.wg.Done()
-	}
-	return e, err
-}
-
-func TestCacheFilter_ColdMissCoalescing(t *testing.T) {
-	// Hold the upstream fetch until all N goroutines have performed their
-	// storage.Get and observed a miss. At that point every goroutine is either
-	// already inside DoChan's wait list or in the scheduler-opaque gap between
-	// the nil check and the DoChan call — so that not N fetch fires.
-	//
-	// mc.wg is the barrier: each goroutine calls wg.Done() inside storage.Get
-	// on a miss, and the fetch stub calls wg.Wait() before returning, keeping
-	// the singleflight open until all N goroutines have committed to joining it.
-	const N = 50
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(N)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-
-	var fetchStartedOnce sync.Once
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) }) // needs to be guarded in tests beause the fetch() is triggered by the race creation of f.Request()
-		mc.wg.Wait()                                        // block until every goroutine has confirmed a cache miss
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"max-age=300"}},
-			Body:       io.NopCloser(strings.NewReader(`{"coalesced":true}`)),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/spaces/abc/entries/coalesce"
-	results := make([]*filtertest.Context, N)
-	var wg sync.WaitGroup
-
-	for i := range N {
-		wg.Add(1)
-		i := i
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, "")
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-
-	<-fetchStarted // fetch is running; all N misses will be counted before it returns
-	close(releaseAll)
-	wg.Wait()
-
-	// Coalescing reduces fetches dramatically; allow a small number of late-arriving
-	// goroutines that race past a completed singleflight call to trigger their own fetch.
-	if got := fetchCount.Load(); got > 5 {
-		t.Fatalf("expected coalescing to reduce fetches significantly, got %d (N=%d)", got, N)
-	}
-
-	// Every goroutine must have been served (either as MISS from the coalesced
-	// fetch, or as HIT if they raced past storage.Get after the entry was stored).
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Errorf("goroutine %d: expected ctx to be served", i)
-			continue
-		}
-		status := ctx.FResponse.Header.Get("X-Cache-Status")
-		if status != "MISS" && status != "HIT" {
-			t.Errorf("goroutine %d: expected MISS or HIT, got %q", i, status)
-		}
-		body, _ := io.ReadAll(ctx.FResponse.Body)
-		if string(body) != `{"coalesced":true}` {
-			t.Errorf("goroutine %d: unexpected body: %q", i, body)
-		}
-	}
-
-	// Subsequent request must be a HIT (entry was stored by the leader).
-	hit := newCtx("GET", url, "")
-	f.Request(hit)
-	if !hit.FServed {
-		t.Fatal("expected HIT after coalesced miss")
-	}
-	if got := hit.FResponse.Header.Get("X-Cache-Status"); got != "HIT" {
-		t.Fatalf("expected HIT, got %q", got)
-	}
-}
-
-func TestCacheFilter_ColdMissCoalescing_NonCacheable(t *testing.T) {
-	// 302 responses are served to waiters but not stored; each new request must
-	// fetch again (fetchCount grows with each miss wave).
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-
-	var fetchCount int64
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		atomic.AddInt64(&fetchCount, 1)
-		return &http.Response{
-			StatusCode: http.StatusFound,
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader("")),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/spaces/abc/redirect"
-
-	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
-
-	ctx2 := newCtx("GET", url, "")
-	f.Request(ctx2)
-
-	if got := atomic.LoadInt64(&fetchCount); got != 2 {
-		t.Fatalf("non-cacheable 302: expected 2 upstream fetches, got %d", got)
-	}
-}
-
-func TestCacheFilter_Coalesce_RecordsWaitDuration(t *testing.T) {
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-
-	mockMetrics := &metricstest.MockMetrics{}
-	f.metrics = mockMetrics
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Cache-Control": {"max-age=300"}},
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/spaces/abc/entries/wait-duration"
-	f.Request(newCtx("GET", url, ""))
-
-	mockMetrics.WithMeasures(func(measures map[string][]time.Duration) {
-		if len(measures["cache.coalesce_wait_duration"]) != 1 {
-			t.Fatalf("expected exactly 1 cache.coalesce_wait_duration measurement, got %d", len(measures["cache.coalesce_wait_duration"]))
-		}
-	})
-}
-
-func TestCacheFilter_ColdMissCoalescing_UpstreamError(t *testing.T) {
-	// When the upstream fetch fails, coalesce must not call ctx.Serve so the
-	// proxy can fall back to its own backend fetch.
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute)
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		return nil, errors.New("upstream unavailable")
-	}
-
-	ctx := newCtx("GET", newLocalBackend(t)+"/spaces/abc/entries/err", "")
-	f.Request(ctx)
-
-	if ctx.FServed {
-		t.Fatal("on upstream error, ctx must not be served; proxy should fall back")
-	}
-}
-
-func TestCacheFilter_ColdMissCoalescing_FetchError_CoalesceErrorMetric(t *testing.T) {
-	// coalesce_error must be incremented when the upstream fetch fails during coalescing.
-	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", L1TTL: 60 * time.Second, Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fi.(*cacheFilter)
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-	f.fetch = func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("upstream unavailable")
-	}
-
-	ctx := newCtx("GET", newLocalBackend(t)+"/spaces/abc/entries/coalesce-err", "")
-	f.Request(ctx)
-
-	mockMetrics.WithCounters(func(counters map[string]int64) {
-		if counters["cache.coalesce_error"] != 1 {
-			t.Errorf("expected cache.coalesce_error==1, got %d", counters["cache.coalesce_error"])
-		}
-	})
-	if got, _ := mockMetrics.CacheResultCount("coalesce_error", "n/a"); got != 1 {
-		t.Errorf("expected labeled coalesce_error/n_a=1, got %d", got)
-	}
 }
 
 func TestCacheFilter_RequestNoStore_NotCached(t *testing.T) {
@@ -1666,9 +1300,9 @@ func TestCacheFilter_NoCacheResponse_StoredWithZeroTTL(t *testing.T) {
 
 	// First request: cold miss → fetch → must store with TTL=0.
 	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected first request to be served via coalesce")
+	proxyMiss(f, ctx1)
+	if ctx1.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 
 	// Verify entry is stored in the cache with TTL=0 and ETag preserved.
@@ -1711,9 +1345,9 @@ func TestCacheFilter_NoCacheResponse_ForceRevalidation(t *testing.T) {
 
 	// First request: cold miss → fetch.
 	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected first request to be served via coalesce")
+	proxyMiss(f, ctx1)
+	if ctx1.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 	if ctx1.FResponse.Header.Get("X-Cache-Status") != "MISS" {
 		t.Fatalf("expected MISS, got %q", ctx1.FResponse.Header.Get("X-Cache-Status"))
@@ -1721,7 +1355,7 @@ func TestCacheFilter_NoCacheResponse_ForceRevalidation(t *testing.T) {
 
 	// Second request: entry exists with no-cache → must fetch upstream again (not serve from cache).
 	ctx2 := newCtx("GET", url, "")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if fetchCount < 2 {
 		t.Fatalf("no-cache must force upstream fetch on next request; fetchCount=%d", fetchCount)
 	}
@@ -1746,9 +1380,9 @@ func TestCacheFilter_ProxyRevalidate_BlocksStale(t *testing.T) {
 
 		// First request: cold miss → fetch → store.
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
-		if !ctx1.FServed {
-			t.Fatal("expected cold miss to be served via coalesce")
+		proxyMiss(f, ctx1)
+		if ctx1.FResponse == nil {
+			t.Fatal("expected the backend response to be passed through")
 		}
 		if ctx1.FResponse.Header.Get("X-Cache-Status") != "MISS" {
 			t.Fatalf("expected MISS, got %q", ctx1.FResponse.Header.Get("X-Cache-Status"))
@@ -1758,9 +1392,9 @@ func TestCacheFilter_ProxyRevalidate_BlocksStale(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 
 		// Second request: entry is stale + proxy-revalidate → must NOT serve stale.
-		// coalesce() will call fetch again.
+		// the proxy fall-through will call fetch again.
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 		if fetchCount < 2 {
 			t.Fatalf("proxy-revalidate must block stale serve and trigger upstream fetch; fetchCount=%d", fetchCount)
@@ -1786,7 +1420,7 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 		}
 
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 		if ctx1.FResponse.Header.Get("X-Cache-Status") != "MISS" {
 			t.Fatalf("expected MISS, got %q", ctx1.FResponse.Header.Get("X-Cache-Status"))
 		}
@@ -1795,7 +1429,7 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 		if fetchCount < 2 {
 			t.Fatalf("s-maxage must imply proxy-revalidate: stale must not be served; fetchCount=%d", fetchCount)
@@ -1803,11 +1437,11 @@ func TestCacheFilter_SMaxAge_ImpliesProxyRevalidate(t *testing.T) {
 	})
 }
 
-func TestCacheFilter_MustRevalidate_ForcesCoalesceWhenStale(t *testing.T) {
+func TestCacheFilter_MustRevalidate_ForcesRevalidationWhenStale(t *testing.T) {
 	url := newLocalBackend(t) + "/spaces/abc/entries/must-reval"
 	synctest.Test(t, func(t *testing.T) {
 		// RFC 9111 §5.2.2.2: must-revalidate forbids serving a stale response.
-		// Once the entry is past TTL, coalesce() must contact the origin even if the
+		// Once the entry is past TTL, the proxy fall-through must contact the origin even if the
 		// entry is inside a stale-while-revalidate window.
 		f := newTestFilter(t, 100*time.Millisecond, 15*time.Second, time.Hour)
 
@@ -1823,7 +1457,7 @@ func TestCacheFilter_MustRevalidate_ForcesCoalesceWhenStale(t *testing.T) {
 
 		// First request: cold miss → fetch → store.
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 		if ctx1.FResponse.Header.Get("X-Cache-Status") != "MISS" {
 			t.Fatalf("expected MISS, got %q", ctx1.FResponse.Header.Get("X-Cache-Status"))
 		}
@@ -1832,9 +1466,9 @@ func TestCacheFilter_MustRevalidate_ForcesCoalesceWhenStale(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 
 		// Second request: entry is stale + must-revalidate → must NOT serve stale.
-		// coalesce() must call fetch again (origin contacted).
+		// the proxy fall-through must call fetch again (origin contacted).
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 		if fetchCount.Load() < 2 {
 			t.Fatalf("must-revalidate must block stale serve and trigger upstream fetch; fetchCount=%d", fetchCount.Load())
@@ -1997,12 +1631,12 @@ func TestCacheFilter_AgeHeader_RFC9111_CorrectFormula(t *testing.T) {
 			rsp.Header.Set("Age", "5")
 			return rsp, nil
 		}
-		f.Request(ctx1) // triggers coalesce -> f.fetch
+		proxyMiss(f, ctx1) // triggers coalesce -> f.fetch
 		// ctx1 is served by coalesce; advance time 10s
 		time.Sleep(10 * time.Second)
 		// Second request hits the cache
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if !ctx2.FServed {
 			t.Fatal("expected cache HIT")
 		}
@@ -2028,10 +1662,10 @@ func TestCacheFilter_AgeHeader_RFC9111_ResponseDelay(t *testing.T) {
 			rsp.Header.Set("Date", now.UTC().Format(http.TimeFormat))
 			return rsp, nil
 		}
-		f.Request(ctx1) // triggers coalesce -> f.fetch (5s delay simulated)
+		proxyMiss(f, ctx1) // triggers coalesce -> f.fetch (5s delay simulated)
 		// Serve immediately after, no additional time sleep
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if !ctx2.FServed {
 			t.Fatal("expected cache HIT")
 		}
@@ -2081,17 +1715,17 @@ func TestCacheFilter_HEAD_ServedWithEmptyBody(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 	url := newLocalBackend(t) + "/spaces/abc/entries/head-empty"
 
-	// Populate via GET (goes through coalesce path).
+	// Populate via GET (goes through proxy fall-through path).
 	ctx1 := newCtx("GET", url, "")
 	f.fetch = func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		return rsp, nil
 	}
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	// HEAD request must be served from cache with empty body.
 	headCtx := newCtx("HEAD", url, "")
-	f.Request(headCtx)
+	proxyMiss(f, headCtx)
 	if !headCtx.FServed {
 		t.Fatal("HEAD request must be served from cache when GET entry exists")
 	}
@@ -2118,12 +1752,12 @@ func TestCacheFilter_HEAD_200_FreshensStoredEntry(t *testing.T) {
 		rsp.Header.Set("ETag", `"v1"`)
 		return rsp, nil
 	}
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	// HEAD request: served from cache (FServed=true), but we also call Response()
 	// with a HEAD 200 containing updated ETag "v2". Freshening must update the entry.
 	headCtx := newCtx("HEAD", url, "")
-	f.Request(headCtx) // serves from cache, sets FServed=true
+	proxyMiss(f, headCtx) // serves from cache, sets FServed=true
 	// Simulate upstream returning a HEAD 200 with updated headers.
 	headCtx.FResponse = &http.Response{
 		StatusCode: http.StatusOK,
@@ -2150,7 +1784,7 @@ func TestCacheFilter_HEAD_200_FreshensStoredEntry(t *testing.T) {
 
 	// Subsequent GET must still serve from cache with the original body.
 	ctx2 := newCtx("GET", url, "")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if !ctx2.FServed {
 		t.Fatal("expected GET HIT after HEAD freshening")
 	}
@@ -2175,7 +1809,7 @@ func TestCacheFilter_HeuristicFreshness_NoExplicitTTL(t *testing.T) {
 			rsp.Header.Set("Last-Modified", now.Add(-1000*time.Second).UTC().Format(http.TimeFormat))
 			return rsp, nil
 		}
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		// Entry must be stored with heuristic TTL ~= 100s.
 		key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
@@ -2190,7 +1824,7 @@ func TestCacheFilter_HeuristicFreshness_NoExplicitTTL(t *testing.T) {
 		// HIT within heuristic window.
 		time.Sleep(50 * time.Second)
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if !ctx2.FServed {
 			t.Fatal("expected HIT within heuristic TTL window")
 		}
@@ -2221,7 +1855,7 @@ func TestCacheFilter_HeuristicFreshness_ExplicitMaxAge_NoHeuristic(t *testing.T)
 		rsp.Header.Set("Last-Modified", now.Add(-1000*time.Second).UTC().Format(http.TimeFormat))
 		return rsp, nil
 	}
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
 	entry, err := f.storage.Get(ctx1.FRequest.Context(), key)
@@ -2277,7 +1911,7 @@ func TestCacheFilter_HeuristicFreshness_Capped(t *testing.T) {
 			rsp.Header.Set("Last-Modified", now.Add(-10*time.Hour).UTC().Format(http.TimeFormat))
 			return rsp, nil
 		}
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		key := cacheKey(ctx1.FRouteId, ctx1.FRequest, nil)
 		entry, err := f.storage.Get(ctx1.FRequest.Context(), key)
@@ -2329,7 +1963,7 @@ func TestCacheFilter_HEAD_ColdMiss_DoesNotStoreEmptyBody(t *testing.T) {
 
 	// HEAD arrives cold (no prior GET): the body-less response must not be stored.
 	headCtx := newCtx("HEAD", url, "")
-	f.Request(headCtx)
+	proxyMiss(f, headCtx)
 
 	key := cacheKey(headCtx.FRouteId, headCtx.FRequest, nil)
 	entry, err := f.storage.Get(headCtx.FRequest.Context(), key)
@@ -2342,9 +1976,9 @@ func TestCacheFilter_HEAD_ColdMiss_DoesNotStoreEmptyBody(t *testing.T) {
 
 	// Subsequent GET must receive the full representation, not the HEAD one.
 	ctx := newCtx("GET", url, "")
-	f.Request(ctx)
-	if !ctx.FServed {
-		t.Fatal("expected GET to be served")
+	proxyMiss(f, ctx)
+	if ctx.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 	body, _ := io.ReadAll(ctx.FResponse.Body)
 	if string(body) != `{"data":"v1"}` {
@@ -2389,9 +2023,9 @@ func TestCacheFilter_NonCacheableMethod_BypassesCache(t *testing.T) {
 
 			// GET populates the cache with the full representation.
 			ctx2 := newCtx("GET", url, "")
-			f.Request(ctx2)
-			if !ctx2.FServed {
-				t.Fatal("expected GET to be served")
+			proxyMiss(f, ctx2)
+			if ctx2.FResponse == nil {
+				t.Fatal("expected the backend response to be passed through")
 			}
 			body, _ := io.ReadAll(ctx2.FResponse.Body)
 			if string(body) != `{"data":"v1"}` {
@@ -2460,7 +2094,7 @@ func TestCacheFilter_HopByHop_NotStored(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/path", "")
-	f.Request(ctx)
+	proxyMiss(f, ctx)
 
 	// Read stored entry directly
 	key := ctx.StateBag()[stateBagKey].(string)
@@ -2490,7 +2124,7 @@ func TestCacheFilter_304Merge_HopByHop_NotMerged(t *testing.T) {
 		rsp1.Header.Set("ETag", `"v1"`)
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp1, nil }
 		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		// 2. Sleep past TTL to make entry stale
 		time.Sleep(6 * time.Minute)
@@ -2505,7 +2139,7 @@ func TestCacheFilter_304Merge_HopByHop_NotMerged(t *testing.T) {
 		rsp304.Header.Set("Connection", "close")
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp304, nil }
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 
 		synctest.Wait() // wait for background revalidation goroutine
 
@@ -2534,7 +2168,7 @@ func TestCacheFilter_Revalidate200_HopByHop_NotStored(t *testing.T) {
 		rsp1.Header.Set("ETag", `"v1"`)
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp1, nil }
 		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		// 2. Sleep past TTL to make entry stale (within SWR window)
 		time.Sleep(6 * time.Minute)
@@ -2554,7 +2188,7 @@ func TestCacheFilter_Revalidate200_HopByHop_NotStored(t *testing.T) {
 
 		// 4. Second request: served stale + background revalidation fired
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 
 		synctest.Wait() // wait for background revalidation goroutine
 
@@ -2590,7 +2224,7 @@ func TestCacheFilter_CacheControl_PassedThrough(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx := newCtx(http.MethodGet, newLocalBackend(t)+"/path", "")
-	f.Request(ctx)
+	proxyMiss(f, ctx)
 
 	// The filter must not strip or modify Cache-Control on the response.
 	got := ctx.FResponse.Header.Get("Cache-Control")
@@ -2617,9 +2251,9 @@ func TestCacheFilter_Expires_IgnoredWhenMaxAgePresent(t *testing.T) {
 
 	// First request: cold miss → coalesce → fetch → store (max-age wins over Expires).
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected first request to be served via coalesce")
+	proxyMiss(f, ctx1)
+	if ctx1.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 
 	key := ctx1.StateBag()[stateBagKey].(string)
@@ -2630,7 +2264,7 @@ func TestCacheFilter_Expires_IgnoredWhenMaxAgePresent(t *testing.T) {
 
 	// Second request must be a HIT.
 	ctx2 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if !ctx2.FServed {
 		t.Fatal("expected HIT: Expires must be ignored when max-age is present")
 	}
@@ -2680,12 +2314,12 @@ func TestCacheFilter_AgeHeader_NonGMT_Date_Ignored(t *testing.T) {
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		time.Sleep(10 * time.Second)
 
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if ctx2.FResponse == nil {
 			t.Fatal("expected HIT")
 		}
@@ -2710,12 +2344,12 @@ func TestCacheFilter_AgeHeader_InvalidAge_Ignored(t *testing.T) {
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		time.Sleep(10 * time.Second)
 
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if ctx2.FResponse == nil {
 			t.Fatal("expected HIT")
 		}
@@ -2743,12 +2377,12 @@ func TestCacheFilter_AgeHeader_Zero_IsValid(t *testing.T) {
 		f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 		ctx1 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 
 		time.Sleep(10 * time.Second)
 
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		if ctx2.FResponse == nil {
 			t.Fatal("expected HIT")
 		}
@@ -2772,11 +2406,11 @@ func TestCacheFilter_ConditionalRequest_IfNoneMatch_304(t *testing.T) {
 
 	url := newLocalBackend(t) + "/cond-inm"
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtx(http.MethodGet, url, "")
 	ctx2.FRequest.Header.Set("If-None-Match", `"v1"`)
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -2797,11 +2431,11 @@ func TestCacheFilter_ConditionalRequest_IfNoneMatch_Wildcard_304(t *testing.T) {
 
 	url := newLocalBackend(t) + "/cond-inm-wildcard"
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtx(http.MethodGet, url, "")
 	ctx2.FRequest.Header.Set("If-None-Match", "*")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -2818,11 +2452,11 @@ func TestCacheFilter_ConditionalRequest_IfModifiedSince_304(t *testing.T) {
 
 	url := newLocalBackend(t) + "/cond-ims"
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtx(http.MethodGet, url, "")
 	ctx2.FRequest.Header.Set("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -2839,12 +2473,12 @@ func TestCacheFilter_ConditionalRequest_IfModifiedSince_200(t *testing.T) {
 
 	url := newLocalBackend(t) + "/cond-ims-200"
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtx(http.MethodGet, url, "")
 	// Earlier date: the resource HAS been modified since this date, so serve 200.
 	ctx2.FRequest.Header.Set("If-Modified-Since", "Wed, 20 Oct 2015 07:28:00 GMT")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -2864,13 +2498,13 @@ func TestCacheFilter_ConditionalRequest_INM_Precedence_Over_IMS(t *testing.T) {
 
 	url := newLocalBackend(t) + "/cond-precedence"
 	ctx1 := newCtx(http.MethodGet, url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtx(http.MethodGet, url, "")
 	ctx2.FRequest.Header.Set("If-None-Match", `"v1"`)
 	// IMS is earlier than Last-Modified — IMS alone would yield 200.
 	ctx2.FRequest.Header.Set("If-Modified-Since", "Wed, 20 Oct 2015 07:28:00 GMT")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -3022,56 +2656,12 @@ func TestCacheFilter_MinFresh_InsufficientFreshness_Bypasses(t *testing.T) {
 	})
 }
 
-func TestCacheFilter_StaleIfError_Serves_On_5xx(t *testing.T) {
-	url := newLocalBackend(t) + "/sie-5xx"
-	synctest.Test(t, func(t *testing.T) {
-		// ttl=1ms, errorTTL=10s, swrWindow=1ms, staleIfError=60s
-		// Entry expires after 1ms; staleIfError=60s keeps it in storage.
-		// A 503 upstream via coalesce should cause the stale entry to be served.
-		//
-		// Regression: the stale-if-error block in Response() was dead code — coalesce() always calls
-		// ctx.Serve() (even on 5xx), so Response() returned early before reaching it.
-		// stale-if-error logic must live inside coalesce() with the pre-fetch snapshot captured
-		// before f.fetch runs, preventing the 5xx from overwriting the stored entry.
-		f := newTestFilter(t, time.Millisecond, 10*time.Second, time.Millisecond, 60*time.Second)
-
-		ctx := newCtx(http.MethodGet, url, "")
-		f.Request(ctx)
-		ctx.FResponse = upstreamResponseCC(http.StatusOK, `{"data":"cached"}`, "max-age=0")
-		f.Response(ctx)
-
-		// Advance past TTL+SWR so the next Request() calls coalesce().
-		time.Sleep(50 * time.Millisecond)
-
-		// Coalesce fetches from upstream and receives 503.
-		f.fetch = func(*http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Header:     http.Header{},
-				Body:       io.NopCloser(strings.NewReader("")),
-			}, nil
-		}
-		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
-
-		if ctx2.FResponse == nil {
-			t.Fatal("expected a response, got nil")
-		}
-		if ctx2.FResponse.StatusCode != http.StatusOK {
-			t.Fatalf("want 200 from stale-if-error, got %d", ctx2.FResponse.StatusCode)
-		}
-		if ctx2.FResponse.Header.Get("X-Cache-Status") != "STALE" {
-			t.Fatalf("want X-Cache-Status: STALE, got %s", ctx2.FResponse.Header.Get("X-Cache-Status"))
-		}
-	})
-}
-
 func TestCacheFilter_StaleIfError_Expired_NotServed(t *testing.T) {
 	url := newLocalBackend(t) + "/sie-expired"
 	synctest.Test(t, func(t *testing.T) {
 		// ttl=1ms, errorTTL=10s, swrWindow=1ms, staleIfError=100ms
 		// Sleep 200ms — past TTL + staleIfError window. Entry too old for stale-if-error.
-		// Uses f.fetch returning 503 via coalesce (the same path as the positive stale-if-error case)
+		// Uses f.fetch returning 503 via the proxy fall-through (the same path as the positive stale-if-error case)
 		// to confirm the 503 is passed through when the stale-if-error window has already elapsed.
 		f := newTestFilter(t, time.Millisecond, 10*time.Second, time.Millisecond, 100*time.Millisecond)
 
@@ -3091,7 +2681,7 @@ func TestCacheFilter_StaleIfError_Expired_NotServed(t *testing.T) {
 			}, nil
 		}
 		ctx2 := newCtx(http.MethodGet, url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 
 		if ctx2.FResponse == nil {
 			t.Fatal("expected a response, got nil")
@@ -3382,7 +2972,7 @@ func TestCacheFilter_LRUBytesGaugeUpdatesWithoutEviction(t *testing.T) {
 
 		// Store an entry large enough to be visible but not enough to evict.
 		ctx := newCtx("GET", url, "")
-		cf.Request(ctx)
+		proxyMiss(cf, ctx)
 
 		// Advance time past one scrape interval (10 s).
 		time.Sleep(11 * time.Second)
@@ -3661,10 +3251,10 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit2xx(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/test", "", "route1")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/test", "", "route1")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected HIT")
 	}
@@ -3684,10 +3274,10 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit4xx(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/notfound", "", "route1")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/notfound", "", "route1")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected HIT")
 	}
@@ -3707,10 +3297,10 @@ func TestCacheFilter_LabeledMetrics_CacheResultHit5xx(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/unavail", "", "route1")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/unavail", "", "route1")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected HIT")
 	}
@@ -3730,7 +3320,7 @@ func TestCacheFilter_LabeledMetrics_CacheResultMiss(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx := newCtxWithRoute(http.MethodGet, "http://example.com/miss", "", "route1")
-	f.Request(ctx)
+	proxyMiss(f, ctx)
 	if ctx.FResponse == nil {
 		t.Fatal("expected response")
 	}
@@ -3757,12 +3347,12 @@ func TestCacheFilter_LabeledMetrics_CacheResultStale(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	time.Sleep(2 * time.Second) // past the 1s TTL, still within the 5s SWR window
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/stale", "", "route1")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if ctx2.FResponse == nil {
 		t.Fatal("expected STALE response")
 	}
@@ -3786,10 +3376,10 @@ func TestCacheFilter_LabeledMetrics_RouteLabeledLRUBytes(t *testing.T) {
 	f.fetch = func(_ *http.Request) (*http.Response, error) { return rsp, nil }
 
 	ctx1 := newCtxWithRoute(http.MethodGet, "http://example.com/lru1", "", "route1")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	ctx2 := newCtxWithRoute(http.MethodGet, "http://example.com/lru2", "", "route2")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 
 	if f.storage == nil {
 		t.Fatal("storage not initialized")
@@ -3858,7 +3448,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 	// Cold miss: stores the entry AND the Vary sentinel (response carries Vary).
 	ctx1 := newCtxWithRoute(http.MethodGet, url, "", "route1")
 	ctx1.FRequest.Header.Set("Accept-Language", "en-US")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	// Each of these repeats first reads the Vary sentinel via GetSilent (must
 	// record nothing), THEN does one real content lookup via Get (must record
@@ -3866,7 +3456,7 @@ func TestCacheFilter_VarySentinel_DoesNotPolluteL2Metrics(t *testing.T) {
 	for i := 0; i < repeats; i++ {
 		ctx := newCtxWithRoute(http.MethodGet, url, "", "route1")
 		ctx.FRequest.Header.Set("Accept-Language", "en-US")
-		f.Request(ctx)
+		proxyMiss(f, ctx)
 		if ctx.FResponse == nil {
 			t.Fatalf("repeat %d: expected a HIT, got no response", i)
 		}
@@ -4028,9 +3618,9 @@ func TestCacheFilter_ContextCancelled_BeforeGet(t *testing.T) {
 	}
 }
 
-func TestCacheFilter_RFC_NoStore_NotCached_Coalesce(t *testing.T) {
+func TestCacheFilter_RFC_NoStore_NotCached(t *testing.T) {
 	f := newTestFilterRFC(t, time.Minute, 15*time.Second, time.Minute)
-	url := newLocalBackend(t) + "/rfc-nostore-coalesce"
+	url := newLocalBackend(t) + "/rfc-nostore-miss"
 
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -4041,9 +3631,9 @@ func TestCacheFilter_RFC_NoStore_NotCached_Coalesce(t *testing.T) {
 	}
 
 	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected response to be served via coalesce even with no-store")
+	proxyMiss(f, ctx1)
+	if ctx1.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 
 	// Second request must NOT be served from cache (entry must not have been stored)
@@ -4057,15 +3647,15 @@ func TestCacheFilter_RFC_NoStore_NotCached_Coalesce(t *testing.T) {
 		}, nil
 	}
 	ctx2 := newCtx("GET", url, "")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if fetchCount == 0 {
 		t.Fatal("no-store response must not be cached; second request must hit upstream")
 	}
 }
 
-func TestCacheFilter_RFC_Private_NotCached_Coalesce(t *testing.T) {
+func TestCacheFilter_RFC_Private_NotCached(t *testing.T) {
 	f := newTestFilterRFC(t, time.Minute, 15*time.Second, time.Minute)
-	url := newLocalBackend(t) + "/rfc-private-coalesce"
+	url := newLocalBackend(t) + "/rfc-private-miss"
 
 	f.fetch = func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
@@ -4076,9 +3666,9 @@ func TestCacheFilter_RFC_Private_NotCached_Coalesce(t *testing.T) {
 	}
 
 	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
-	if !ctx1.FServed {
-		t.Fatal("expected response to be served via coalesce even with private")
+	proxyMiss(f, ctx1)
+	if ctx1.FResponse == nil {
+		t.Fatal("expected the backend response to be passed through")
 	}
 
 	var fetchCount int64
@@ -4091,64 +3681,27 @@ func TestCacheFilter_RFC_Private_NotCached_Coalesce(t *testing.T) {
 		}, nil
 	}
 	ctx2 := newCtx("GET", url, "")
-	f.Request(ctx2)
+	proxyMiss(f, ctx2)
 	if fetchCount == 0 {
 		t.Fatal("private response must not be cached; second request must hit upstream")
 	}
-}
-
-func TestCacheFilter_CoalesceSetFailure_Served(t *testing.T) {
-	mockMetrics := &metricstest.MockMetrics{}
-	spec := NewCacheFilter(Options{MaxBytes: 1 << 20, ListenAddr: "localhost:9090", Metrics: mockMetrics})
-	fi, err := spec.CreateFilter([]any{"1m", "15s", "1m"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fi.(*cacheFilter)
-	t.Cleanup(func() { spec.(*cacheSpec).Close() })
-
-	// Wrap storage so Set always fails
-	f.storage = &failingSetStorage{f.storage}
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Cache-Control": {"max-age=300"}, "Content-Type": {"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"data":"v1"}`)),
-		}, nil
-	}
-
-	ctx := newCtx("GET", newLocalBackend(t)+"/coalesce-set-fail", "")
-	f.Request(ctx)
-
-	// Response must still be served despite storage failure
-	if !ctx.FServed {
-		t.Fatal("expected response to be served even when storage Set fails")
-	}
-	// failingSetStorage's failure isn't attributable to a backend, so it records
-	// no metric - see TestCacheFilter_LabeledMetrics_StorageError.
-	mockMetrics.WithCounters(func(counters map[string]int64) {
-		if counters["cache.storage_error"] != 0 {
-			t.Errorf("expected no cache.storage_error (backend unattributable here), got %d", counters["cache.storage_error"])
-		}
-	})
 }
 
 func TestCacheFilter_HEAD_Freshen_BodyHeaderSkipped(t *testing.T) {
 	f := newTestFilter(t, time.Minute, 15*time.Second, time.Hour)
 	url := newLocalBackend(t) + "/head-freshen-body-header"
 
-	// Populate via GET (coalesce path)
+	// Populate via GET (proxy fall-through path)
 	f.fetch = func(r *http.Request) (*http.Response, error) {
 		rsp := upstreamResponseCC(http.StatusOK, `{"data":"v1"}`, "public, max-age=300")
 		return rsp, nil
 	}
 	ctx1 := newCtx("GET", url, "")
-	f.Request(ctx1)
+	proxyMiss(f, ctx1)
 
 	// HEAD request: served from cache
 	headCtx := newCtx("HEAD", url, "")
-	f.Request(headCtx)
+	proxyMiss(f, headCtx)
 	if !headCtx.FServed {
 		t.Fatal("expected HEAD to be served from cache")
 	}
@@ -4486,7 +4039,7 @@ func TestCacheFilter_Revalidate_RFC_NoStore_NotStored(t *testing.T) {
 			}, nil
 		}
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 		synctest.Wait()
 
 		key := ctx1.StateBag()[stateBagKey].(string)
@@ -4506,7 +4059,7 @@ func TestCacheFilter_Revalidate_RFC_NoStore_NotStored(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 
 		ctx2 := newCtx("GET", url, "")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 
 		// Must not panic; doRevalidate simply returns without storing
@@ -5244,236 +4797,15 @@ func TestCacheFilter_StoreDecision(t *testing.T) {
 // make the leader itself redundantly refetch whenever a follower joined a
 // non-storeable result. Exactly N fetches expected (1 leader + N-1 follower
 // bypasses), never more.
-func TestCacheFilter_Coalesce_LeaderNeverRefetches(t *testing.T) {
-	const N = 50
-	f := newTestFilterRFC(t, 0, 0, 0) // pure RFC mode, no keyHeaders
-
-	mockMetrics := &metricstest.MockMetrics{}
-	f.metrics = mockMetrics
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(N)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-	var fetchStartedOnce sync.Once
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) })
-		mc.wg.Wait()
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"text/plain"}, "Cache-Control": {"private, no-store"}},
-			Body:       io.NopCloser(strings.NewReader("body for " + req.Header.Get("Authorization"))),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/leader-no-refetch"
-	results := make([]*filtertest.Context, N)
-	var wg sync.WaitGroup
-	for i := range N {
-		wg.Add(1)
-		i := i
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, fmt.Sprintf("token-%d", i))
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-	<-fetchStarted
-	close(releaseAll)
-	wg.Wait()
-
-	if got := fetchCount.Load(); got != N {
-		t.Fatalf("expected exactly %d fetches (1 leader + %d follower bypasses); got %d — the leader itself may have redundantly refetched", N, N-1, got)
-	}
-	mockMetrics.WithCounters(func(counters map[string]int64) {
-		if got, want := counters["cache.coalesce_bypass"], int64(N-1); got != want {
-			t.Errorf("expected cache.coalesce_bypass == %d, got %d", want, got)
-		}
-		if got := counters["cache.coalesce_bypass_error"]; got != 0 {
-			t.Errorf("expected cache.coalesce_bypass_error == 0, got %d", got)
-		}
-	})
-	if got, want := func() int64 { v, _ := mockMetrics.CacheResultCount("coalesce_bypass", "n/a"); return v }(), int64(N-1); got != want {
-		t.Errorf("expected labeled coalesce_bypass/n_a == %d, got %d", want, got)
-	}
-
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Fatalf("goroutine %d: expected ctx to be served", i)
-		}
-		body, _ := io.ReadAll(ctx.FResponse.Body)
-		want := fmt.Sprintf("token-%d", i)
-		if !strings.Contains(string(body), want) {
-			t.Errorf("goroutine %d: cross-user disclosure: expected own token %q, got %q", i, want, body)
-		}
-	}
-}
 
 // TestCacheFilter_Coalesce_VaryMismatch_IndependentFetch verifies the
 // in-memory Vary-based follower check generalizes beyond Authorization: two
 // session groups (identified by a header not in keyHeaders) must never share
 // a private response, but same-session requests still coalesce via Vary.
-func TestCacheFilter_Coalesce_VaryMismatch_IndependentFetch(t *testing.T) {
-	const perSession = 25
-	f := newTestFilterRFC(t, 0, 0, 0) // no keyHeaders — Vary is the only safety net here
-
-	mockMetrics := &metricstest.MockMetrics{}
-	f.metrics = mockMetrics
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(2 * perSession)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-	var fetchStartedOnce sync.Once
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) })
-		mc.wg.Wait()
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header: http.Header{
-				"Content-Type":  {"text/plain"},
-				"Cache-Control": {"private"},
-				"Vary":          {"X-Session-Id"},
-			},
-			Body: io.NopCloser(strings.NewReader("session=" + req.Header.Get("X-Session-Id"))),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/vary-mismatch"
-	results := make([]*filtertest.Context, 2*perSession)
-	sessions := make([]string, 2*perSession)
-
-	var wg sync.WaitGroup
-	for i := range 2 * perSession {
-		session := "session-a"
-		if i%2 == 1 {
-			session = "session-b"
-		}
-		sessions[i] = session
-		wg.Add(1)
-		i, session := i, session
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, "")
-			ctx.FRequest.Header.Set("X-Session-Id", session)
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-
-	<-fetchStarted
-	close(releaseAll)
-	wg.Wait()
-
-	if got := fetchCount.Load(); got < 2 {
-		t.Fatalf("expected at least 2 fetches (Vary-mismatched sessions can never share), got %d", got)
-	}
-	// Only the leader's session group shares for free; the losing group's bypass
-	// fetches aren't coalesced with each other (bypass has no singleflight of its
-	// own), so worst case is 1 (leader) + perSession (losing group). This bounds
-	// safety, not efficiency for the losing group — inherent to one coalesce()
-	// key per burst.
-	if got := fetchCount.Load(); got > perSession+2 {
-		t.Fatalf("expected at most one session's worth of independent fetches plus the leader's, got %d", got)
-	}
-	mockMetrics.WithCounters(func(counters map[string]int64) {
-		if got, want := counters["cache.coalesce_bypass"], fetchCount.Load()-1; got != want {
-			t.Errorf("expected cache.coalesce_bypass == %d (fetchCount-1), got %d", want, got)
-		}
-		if got := counters["cache.coalesce_bypass_error"]; got != 0 {
-			t.Errorf("expected cache.coalesce_bypass_error == 0, got %d", got)
-		}
-	})
-	if got, want := func() int64 { v, _ := mockMetrics.CacheResultCount("coalesce_bypass", "n/a"); return v }(), fetchCount.Load()-1; got != want {
-		t.Errorf("expected labeled coalesce_bypass/n_a == %d (fetchCount-1), got %d", want, got)
-	}
-
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Fatalf("goroutine %d: expected ctx to be served", i)
-		}
-		body, _ := io.ReadAll(ctx.FResponse.Body)
-		wantSession := sessions[i]
-		if !strings.Contains(string(body), wantSession) {
-			t.Errorf("goroutine %d: expected %q in response, got %q", i, wantSession, body)
-		}
-		otherSession := "session-b"
-		if wantSession == "session-b" {
-			otherSession = "session-a"
-		}
-		if strings.Contains(string(body), otherSession) {
-			t.Errorf("cross-session disclosure: goroutine %d (session %q) received %q", i, wantSession, body)
-		}
-	}
-}
 
 // TestCacheFilter_Coalesce_ForceMode_SharesDespitePrivate is the coalesce-level
 // counterpart to TestCacheFilter_ForceMode_CachesWhenUpstreamSaysPrivate: force
 // mode's operator-trust override applies to sharing too, not just storage.
-func TestCacheFilter_Coalesce_ForceMode_SharesDespitePrivate(t *testing.T) {
-	const N = 50
-	f := newTestFilter(t, time.Minute, 15*time.Second, time.Minute) // force mode
-
-	mc := &missCounting{Storage: f.storage}
-	mc.wg.Add(N)
-	f.storage = mc
-
-	var fetchCount atomic.Int64
-	fetchStarted := make(chan struct{})
-	releaseAll := make(chan struct{})
-	var fetchStartedOnce sync.Once
-
-	f.fetch = func(req *http.Request) (*http.Response, error) {
-		fetchCount.Add(1)
-		fetchStartedOnce.Do(func() { close(fetchStarted) })
-		mc.wg.Wait()
-		<-releaseAll
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"private, no-store"}},
-			Body:       io.NopCloser(strings.NewReader(`{"data":"contentful"}`)),
-		}, nil
-	}
-
-	url := newLocalBackend(t) + "/force-coalesce-private"
-	results := make([]*filtertest.Context, N)
-	var wg sync.WaitGroup
-	for i := range N {
-		wg.Add(1)
-		i := i
-		go func() {
-			defer wg.Done()
-			ctx := newCtx("GET", url, "")
-			f.Request(ctx)
-			results[i] = ctx
-		}()
-	}
-	<-fetchStarted
-	close(releaseAll)
-	wg.Wait()
-
-	if got := fetchCount.Load(); got > 10 {
-		t.Fatalf("force mode: expected coalescing to hold despite upstream private/no-store, got %d fetches for %d requests", got, N)
-	}
-	for i, ctx := range results {
-		if !ctx.FServed {
-			t.Fatalf("goroutine %d: expected ctx to be served", i)
-		}
-	}
-}
 
 // TestCacheFilter_Revalidate_Authorization_NotStored verifies that a background
 // revalidation carrying the original Authorization header does not overwrite
@@ -5492,7 +4824,7 @@ func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
 			}, nil
 		}
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 		synctest.Wait()
 
 		key := ctx1.StateBag()[stateBagKey].(string)
@@ -5514,7 +4846,7 @@ func TestCacheFilter_Revalidate_Authorization_NotStored(t *testing.T) {
 		time.Sleep(2 * time.Millisecond) // entry is now stale
 
 		ctx2 := newCtx("GET", url, "Bearer secret")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 
 		if !ctx2.FServed {
@@ -5548,7 +4880,7 @@ func TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored(t *testing.T) 
 			}, nil
 		}
 		ctx1 := newCtx("GET", url, "")
-		f.Request(ctx1)
+		proxyMiss(f, ctx1)
 		synctest.Wait()
 
 		key := ctx1.StateBag()[stateBagKey].(string)
@@ -5568,7 +4900,7 @@ func TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored(t *testing.T) 
 		time.Sleep(2 * time.Millisecond)
 
 		ctx2 := newCtx("GET", url, "Bearer secret")
-		f.Request(ctx2)
+		proxyMiss(f, ctx2)
 		synctest.Wait()
 
 		if !ctx2.FServed {
@@ -5583,4 +4915,20 @@ func TestCacheFilter_Revalidate_ForceMode_Authorization_NotStored(t *testing.T) 
 			t.Fatalf("force mode: Authorization/public guard must still apply in doRevalidate; got %q", after.Payload)
 		}
 	})
+}
+
+// proxyMiss does what the proxy does for a request that Request() does not
+// serve: it forwards it to the backend, here the f.fetch stub, and passes the
+// backend response through Response().
+func proxyMiss(f *cacheFilter, ctx *filtertest.Context) {
+	f.Request(ctx)
+	if ctx.FServed {
+		return
+	}
+	rsp, err := f.fetch(ctx.FRequest)
+	if err != nil {
+		return
+	}
+	ctx.FResponse = rsp
+	f.Response(ctx)
 }

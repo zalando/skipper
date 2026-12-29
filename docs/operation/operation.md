@@ -537,7 +537,7 @@ Skipper enables the dedicated Prometheus cache collectors when the `cache` filte
 
 When the cache filter is active, the following labeled metrics are exposed:
 
-- `skipper_cache_result_total{result="...", code_class="2xx|4xx|5xx|other|n/a"}` - Counter for cache-related outcomes by result type and HTTP status code class. `result` covers the same outcomes as the flat `skipper_custom_total{key="cache.*"}` counters below — `hit`, `miss`, `stale`, `storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, and, when an L2 (Valkey) store is configured, `l1_hit`, `l2_hit`, `l2_miss`, `l2_get_error`, `l2_set_fallback`. `code_class` is only meaningful for outcomes with a cached response in hand (`hit`, `miss`, `stale`, `l1_hit`, `l2_hit`, `l2_set_fallback`); for outcomes with no response to classify (`storage_error`, `coalesce_error`, `coalesce_bypass`, `coalesce_bypass_error`, `l2_miss`, `l2_get_error`) it is the literal string `n/a`. A rising `hit`/`4xx` or `hit`/`5xx` series indicates the cache is serving an error response as a hit — investigate the upstream response and cache-control directives for that route. Cardinality is bounded by the number of distinct (result, code_class) pairs actually emitted.
+- `skipper_cache_result_total{result="...", code_class="2xx|4xx|5xx|other|n/a"}` - Counter for cache-related outcomes by result type and HTTP status code class. `result` covers the same outcomes as the flat `skipper_custom_total{key="cache.*"}` counters below — `hit`, `miss`, `stale`, `storage_error`, and, when an L2 (Valkey) store is configured, `l1_hit`, `l2_hit`, `l2_miss`, `l2_get_error`, `l2_set_fallback`. `code_class` is only meaningful for outcomes with a cached response in hand (`hit`, `miss`, `stale`, `l1_hit`, `l2_hit`, `l2_set_fallback`); for outcomes with no response to classify (`storage_error`, `l2_miss`, `l2_get_error`) it is the literal string `n/a`. A rising `hit`/`4xx` or `hit`/`5xx` series indicates the cache is serving an error response as a hit — investigate the upstream response and cache-control directives for that route. Cardinality is bounded by the number of distinct (result, code_class) pairs actually emitted.
 - `skipper_cache_lru_bytes{route="..."}` - Gauge for per-route LRU (L1) cache storage consumption in bytes, updated on every hit, miss, and stale serve. Cardinality bounded by the number of distinct routes.
 - The flat-key counters `skipper_custom_total{key="cache.hit"}`, `cache.miss`, `cache.stale`, and the rest of the `cache.*` keys above are the primary, directly-emitted metrics — `skipper_cache_result_total`/`skipper_cache_lru_bytes` are an additional labeled breakdown of the same underlying events, not a replacement for them.
 
@@ -2338,13 +2338,22 @@ There is no out-of-band operator invalidation API. To clear the cache outside th
 unsafe-method path, options are: wait for TTL expiry, restart the Skipper process (clears L1 in-memory cache only; L2 data persists), or
 delete the key directly in L2.
 
-Concurrent cold-miss requests for the same route and key within one Skipper process are
-coalesced into a single upstream fetch (thundering-herd protection) when it's safe to
-share the result — see the `cache()` filter reference's "Coalescing safety" note for when
-a request instead performs its own independent fetch. Requests arriving via
-different routes are not coalesced even if they target the same upstream URL, because the
-route ID is part of the cache key. This protection is also process-local: a fleet of N
-instances may still issue up to N simultaneous origin requests on a cold miss.
+Concurrent cold-miss requests for the same route and key are coalesced with per-process
+flights (`GET` only). The first request per key goes through the normal proxy pipeline (all
+filters, load balancing, TLS, timeouts, `MeasureBackend*` metrics and the access log apply)
+and stores the response; the other requests wait for that flight and then read the cache.
+Stale entries are still refreshed by the background revalidation worker. Consequences to be
+aware of:
+
+- Waiting requests are bounded by their own request context and by a maximum wait (5s,
+  `cache.Options.FlightMaxWait`). When the wait runs out the request goes to the backend
+  itself, which is counted in `cache.flight_wait_timeout`. An abandoned flight is also
+  dropped after twice that time.
+- Coalescing is per Skipper process. With several instances behind a load balancer each
+  instance sends its own request, unless the traffic is routed by key.
+- When no entry is stored (leader failed, disconnected, or the response is not cacheable)
+  waiting requests become the next leader, at most three times, counted in
+  `cache.flight_takeover`.
 
 The L1 memory budget defaults to 25% of the container's cgroup memory limit,
 falling back to 2 GB if the limit is unreadable. Override with
@@ -2387,22 +2396,12 @@ flowchart TD
 - `cache.hit`: Counter, request served from cache without contacting the upstream
 - `cache.miss`: Counter, request not in cache; upstream was contacted
 - `cache.stale`: Counter, stale entry served while background revalidation was enqueued
-- `cache.coalesce_error`: Counter, singleflight cold-miss fetch returned an error
-- `cache.coalesce_bypass`: Counter, a concurrent cold-miss request's response wasn't
-  storeable and no `keyHeaders`/`Vary` proof of matching identity was available, so
-  it performed its own fetch instead of reusing another request's in-flight response.
-  A successfully served independent response carries `X-Cache-Status: MISS` and
-  contributes once to `cache.miss` and the labelled `miss` result.
-- `cache.coalesce_bypass_error`: Counter, an independent bypass fetch (see
-  `cache.coalesce_bypass`) or its response-body read returned an error.
-  Independently fetched bodies are buffered before their upstream streams close,
-  so the response remains readable after the fetch helper returns. An incomplete
-  body is not served as a successful response. Independent follower fetches use
-  the follower's request context, so client cancellation interrupts a stalled
-  body read without cancelling the shared leader fetch.
-- `cache.coalesce_wait_duration`: Histogram, time from issuing a cold-miss singleflight
-  call to the result being available — near-zero for the leader (it computes the result
-  itself), the leader's real fetch time for followers waiting on it
+
+**Flights:**
+
+- `cache.flight_wait_duration`: Histogram, time a request waited for another request's flight before it read the cache again
+- `cache.flight_wait_timeout`: Counter, requests that gave up waiting after the maximum wait and went to the backend themselves
+- `cache.flight_takeover`: Counter, waiting requests that became the leader because the previous flight stored nothing
 
 **LRU (always active):**
 
