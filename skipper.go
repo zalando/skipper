@@ -2505,16 +2505,7 @@ func run(o Options, sig chan os.Signal, idleConnsCH chan struct{}) error {
 		l2Client := selectL2CacheClient(o.EnableL2Cache, o.L2CacheClient, valkeyRing, redisRing)
 		cacheSpec := cache.NewCacheFilter(
 			cache.Options{
-				MaxBytes:   o.cacheBudget(),
-				ListenAddr: o.Address,
-				NetOpts: skpnet.Options{
-					IdleConnTimeout:     o.CloseIdleConnsPeriod,
-					MaxIdleConnsPerHost: o.IdleConnectionsPerHost,
-					Tracer:              tracer,
-					TracingComponentTag: "skipper",
-					TracingSpanName:     "cache_revalidation",
-					TracingEventsByTag:  o.TracingClientTraceByTag,
-				},
+				MaxBytes:  o.cacheBudget(),
 				L2Client:  l2Client,
 				IsNoL2Err: isL2CacheMiss,
 				L1TTL:     o.CacheL1TTL,
