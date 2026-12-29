@@ -28,7 +28,6 @@ const (
 	stdin mediaType = 1 + iota
 	file
 	etcd
-	innkeeper
 	inline
 	inlineIds
 	patchPrepend
@@ -101,7 +100,7 @@ func selectWriteMedia(media []*medium, allowIDs bool) (a cmdArgs, err error) {
 
 	for _, m := range media {
 		switch m.typ {
-		case etcd, innkeeper:
+		case etcd:
 			if a.out != nil {
 				return cmdArgs{}, errTooManyInputs
 			}

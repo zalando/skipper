@@ -153,7 +153,7 @@ func TestValidateSelectMedia(t *testing.T) {
 
 		// missing input
 		"delete",
-		[]*medium{{typ: innkeeper}},
+		[]*medium{{typ: etcd}},
 		true,
 		errMissingInput,
 		nil,
@@ -231,10 +231,10 @@ func TestValidateSelectMedia(t *testing.T) {
 
 func TestValidateSelectWriteDelete(t *testing.T) {
 	allTypes := []mediaType{
+		0,
 		stdin,
 		file,
 		etcd,
-		innkeeper,
 		inline,
 		inlineIds,
 		patchPrepend,
@@ -244,12 +244,12 @@ func TestValidateSelectWriteDelete(t *testing.T) {
 	}
 
 	isOutput := func(mt mediaType) bool {
-		return mt == etcd || mt == innkeeper
+		return mt == etcd
 	}
 
 	isInvalid := func(cmd command, mt mediaType) bool {
 		switch mt {
-		case patchPrepend, patchPrependFile, patchAppend, patchAppendFile:
+		case 0, patchPrepend, patchPrependFile, patchAppend, patchAppendFile:
 			return true
 		case inlineIds:
 			return cmd != delete
