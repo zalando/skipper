@@ -163,7 +163,7 @@ func (p *upgradeProxy) serveHTTP(w http.ResponseWriter, req *http.Request) bool 
 		return false
 	}
 
-	requestHijackedConn, _, err := w.(http.Hijacker).Hijack()
+	requestHijackedConn, rw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		log.Errorf("Error hijacking request connection: %s", err)
 		w.WriteHeader(http.StatusInternalServerError)
@@ -181,6 +181,13 @@ func (p *upgradeProxy) serveHTTP(w http.ResponseWriter, req *http.Request) bool 
 		return false
 	}
 
+	var requestStream io.Reader = requestHijackedConn
+	if rw != nil && rw.Reader != nil {
+		if n := rw.Reader.Buffered(); n > 0 {
+			requestStream = io.MultiReader(io.LimitReader(rw.Reader, int64(n)), requestHijackedConn)
+		}
+	}
+
 	var backendStream io.Reader = backendConn
 	if n := backendReader.Buffered(); n > 0 {
 		backendStream = io.MultiReader(io.LimitReader(backendReader, int64(n)), backendConn)
@@ -194,7 +201,7 @@ func (p *upgradeProxy) serveHTTP(w http.ResponseWriter, req *http.Request) bool 
 		copyAsync("backend->request", backendStream, requestHijackedConn, done)
 	}
 
-	copyAsync("request->backend", requestHijackedConn, backendConn, done)
+	copyAsync("request->backend", requestStream, backendConn, done)
 
 	log.Debugf("Successfully upgraded to protocol %s by user request", getUpgradeRequest(req))
 
