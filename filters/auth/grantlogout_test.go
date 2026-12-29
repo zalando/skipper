@@ -84,6 +84,9 @@ func checkDeletedCookie(t *testing.T, rsp *http.Response, cookieName, expectedDo
 			if c.Domain != expectedDomain {
 				t.Fatalf("Unexpected cookie domain, got: %s, expected: %s", c.Domain, expectedDomain)
 			}
+			if c.SameSite != http.SameSiteLaxMode {
+				t.Errorf("Unexpected cookie SameSite, got: %d, expected: %d", c.SameSite, http.SameSiteLaxMode)
+			}
 			return
 		}
 	}

@@ -741,6 +741,7 @@ func (f *tokenOidcFilter) createOidcCookie(ctx filters.FilterContext, name strin
 		Path:     "/",
 		Secure:   true,
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 		Domain:   extractDomainFromHost(getHost(ctx.Request()), f.subdomainsToRemove),
 	}

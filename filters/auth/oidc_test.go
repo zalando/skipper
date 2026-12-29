@@ -1911,6 +1911,14 @@ func testOIDCNormalFlow(t *testing.T, options OidcOptions) {
 	if rsp.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("step 3: expected 307 redirect after callback, got %d", rsp.StatusCode)
 	}
+	for _, c := range rsp.Cookies() {
+		if c.Value == "" {
+			continue
+		}
+		if c.SameSite != http.SameSiteLaxMode {
+			t.Errorf("step 3: session cookie %q has SameSite %d, expected %d", c.Name, c.SameSite, http.SameSiteLaxMode)
+		}
+	}
 	finalURL := rsp.Header.Get("Location")
 
 	// 4. Follow to original URL with session cookie → backend responds.
