@@ -57,6 +57,7 @@ type context struct {
 	logger               filters.FilterContextLogger
 	proxyRequestElapsed  time.Duration
 	proxyResponseElapsed time.Duration
+	closedResponses      map[*http.Response]struct{}
 }
 
 type filterMetrics struct {
@@ -377,7 +378,19 @@ func (c *context) loopbackInternal(discardResponse bool) {
 			c.request = c.request.WithContext(origCtx)
 		}()
 	}
+	prevResp := c.response
 	err := c.proxy.do(c, loopSpan)
+	if !discardResponse && prevResp != nil && prevResp != c.response && prevResp.Body != nil {
+		if _, closed := c.closedResponses[prevResp]; !closed {
+			if c.closedResponses == nil {
+				c.closedResponses = make(map[*http.Response]struct{})
+			}
+			c.closedResponses[prevResp] = struct{}{}
+			if closeErr := prevResp.Body.Close(); closeErr != nil {
+				c.Logger().Errorf("context: error during closing the replaced response body: %v", closeErr)
+			}
+		}
+	}
 	if discardResponse {
 		if c.response != nil && c.response.Body != nil {
 			if _, err := io.Copy(io.Discard, c.response.Body); err != nil {
