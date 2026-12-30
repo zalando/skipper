@@ -1,0 +1,9 @@
+kube_rg__prod__my_routegroup__contacts_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Path("/contacts")
+	-> "http://10.2.0.1:80";
+
+kube_rg__prod__my_routegroup__orders_0:
+	Host("^(api[.]example[.]org[.]?(:[0-9]+)?)$")
+	&& Path("/orders")
+	-> "http://10.2.0.1:80";
