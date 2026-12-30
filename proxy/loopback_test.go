@@ -464,11 +464,13 @@ func getUrl(path string) *url.URL {
 
 type loopbackTrackingBody struct {
 	io.ReadCloser
-	closed atomic.Bool
+	closed     atomic.Bool
+	closeCount atomic.Int32
 }
 
 func (b *loopbackTrackingBody) Close() error {
 	b.closed.Store(true)
+	b.closeCount.Add(1)
 	return b.ReadCloser.Close()
 }
 
@@ -543,5 +545,64 @@ func TestLoopbackWithResponseClosesReplacedBackendBody(t *testing.T) {
 	}
 	if !trt.bodies[0].closed.Load() {
 		t.Fatal("expected replaced backend response body to be closed")
+	}
+}
+
+func TestLoopbackWithResponseNestedClosesReplacedBodyOnce(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("origin 404 body"))
+	}))
+	defer origin.Close()
+
+	reg := builtin.MakeRegistry()
+	routes := eskip.MustParse(fmt.Sprintf(`
+		main: Path("/item") -> loopbackIfStatus(404, "/fallback") -> %q;
+		fallback: Path("/fallback") -> loopbackIfStatus(404, "/final") -> <shunt>;
+		final: Path("/final") -> inlineContent("fallback ok") -> <shunt>;
+	`, origin.URL))
+	dc := testdataclient.New(routes)
+	defer dc.Close()
+
+	rt := routing.New(routing.Options{
+		FilterRegistry:  reg,
+		DataClients:     []routing.DataClient{dc},
+		SignalFirstLoad: true,
+	})
+	defer rt.Close()
+	<-rt.FirstLoad()
+
+	var trt *loopbackTrackingRT
+	p := WithParams(Params{
+		Routing:              rt,
+		CloseIdleConnsPeriod: -time.Second,
+		CustomHttpRoundTripperWrap: func(base http.RoundTripper) http.RoundTripper {
+			trt = &loopbackTrackingRT{base: base}
+			return trt
+		},
+	})
+	defer p.Close()
+
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/item")
+	if err != nil {
+		t.Fatalf("get /item: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || string(body) != "fallback ok" {
+		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if len(trt.bodies) != 1 {
+		t.Fatalf("expected 1 backend body, got %d", len(trt.bodies))
+	}
+	if got := trt.bodies[0].closeCount.Load(); got != 1 {
+		t.Fatalf("expected replaced backend response body to be closed once, got %d", got)
 	}
 }
