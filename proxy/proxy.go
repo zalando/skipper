@@ -1671,9 +1671,6 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 		responseElapsed += ctx.proxyResponseElapsed
 		if perr != nil {
 			requestStopWatch.Start()
-			if done != nil {
-				done(perr.backendSuccess)
-			}
 
 			if !perr.backendSuccess {
 				p.metrics.IncErrorsBackend(ctx.route.Id)
@@ -1700,6 +1697,9 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 				responseStopWatch.Start()
 				if perr2 != nil {
 					ctx.Logger().Errorf("Failed to retry backend request: %v", perr2)
+					if done != nil {
+						done(perr2.backendSuccess)
+					}
 					if perr2.code >= http.StatusInternalServerError {
 						p.metrics.MeasureBackend5xx(backendStart)
 					}
@@ -1709,6 +1709,9 @@ func (p *Proxy) do(ctx *context, parentSpan trace.Span) (err error) {
 					return perr2
 				}
 			} else {
+				if done != nil {
+					done(perr.backendSuccess)
+				}
 				requestStopWatch.Stop()
 				responseStopWatch.Start()
 				p.makeErrorResponse(ctx, perr)

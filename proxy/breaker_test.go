@@ -2,8 +2,11 @@ package proxy_test
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,8 +14,11 @@ import (
 	"github.com/zalando/skipper/eskip"
 	"github.com/zalando/skipper/filters"
 	"github.com/zalando/skipper/filters/builtin"
+	"github.com/zalando/skipper/loadbalancer"
 	"github.com/zalando/skipper/proxy"
 	"github.com/zalando/skipper/proxy/proxytest"
+	"github.com/zalando/skipper/routing"
+	"github.com/zalando/skipper/routing/testdataclient"
 )
 
 type breakerTestContext struct {
@@ -638,4 +644,138 @@ func TestBreakerMultipleHostsAndRouteBasedSettings(t *testing.T) {
 			checkBackendHostCounter("foo", 1),
 		},
 	})
+}
+
+type retryAttemptTracker struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	errs int
+}
+
+func (r *retryAttemptTracker) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.base.RoundTrip(req)
+	if err != nil {
+		r.mu.Lock()
+		r.errs++
+		r.mu.Unlock()
+	}
+	return resp, err
+}
+
+func (r *retryAttemptTracker) dialErrors() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.errs
+}
+
+func TestBreakerRetryableDialErrorCallsDoneOnce(t *testing.T) {
+	tests := []struct {
+		name        string
+		settings    circuit.BreakerSettings
+		retryStatus int
+		reqs        int
+		wantOpenAt  int
+	}{
+		{
+			name: "consecutive breaker stays closed when retry returns 200",
+			settings: circuit.BreakerSettings{
+				Type:     circuit.ConsecutiveFailures,
+				Failures: 1,
+				Timeout:  10 * time.Second,
+			},
+			retryStatus: http.StatusOK,
+			reqs:        4,
+		},
+		{
+			name: "rate breaker stays closed when retry returns 200",
+			settings: circuit.BreakerSettings{
+				Type:     circuit.FailureRate,
+				Window:   2,
+				Failures: 1,
+				Timeout:  10 * time.Second,
+			},
+			retryStatus: http.StatusOK,
+			reqs:        4,
+		},
+		{
+			name: "consecutive breaker counts retried 500 once",
+			settings: circuit.BreakerSettings{
+				Type:     circuit.ConsecutiveFailures,
+				Failures: 2,
+				Timeout:  10 * time.Second,
+			},
+			retryStatus: http.StatusInternalServerError,
+			reqs:        3,
+			wantOpenAt:  3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.retryStatus)
+			}))
+			defer healthy.Close()
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			deadURL := "http://" + ln.Addr().String()
+			_ = ln.Close()
+
+			routes := eskip.MustParse(fmt.Sprintf(`r: * -> <roundRobin, %q, %q>;`, deadURL, healthy.URL))
+			dc := testdataclient.New(routes)
+			defer dc.Close()
+
+			epReg := routing.NewEndpointRegistry(routing.RegistryOptions{})
+			rt := routing.New(routing.Options{
+				FilterRegistry:  builtin.MakeRegistry(),
+				DataClients:     []routing.DataClient{dc},
+				PostProcessors:  []routing.PostProcessor{loadbalancer.NewAlgorithmProvider(), epReg},
+				SignalFirstLoad: true,
+			})
+			defer rt.Close()
+			<-rt.FirstLoad()
+
+			var tracker *retryAttemptTracker
+			p := proxy.WithParams(proxy.Params{
+				Routing:              rt,
+				EndpointRegistry:     epReg,
+				Flags:                proxy.PreserveHost,
+				CircuitBreakers:      circuit.NewRegistry(tc.settings),
+				CloseIdleConnsPeriod: -time.Second,
+				CustomHttpRoundTripperWrap: func(base http.RoundTripper) http.RoundTripper {
+					tracker = &retryAttemptTracker{base: base}
+					return tracker
+				},
+			})
+			defer p.Close()
+
+			srv := httptest.NewServer(p)
+			defer srv.Close()
+
+			for i := 1; i <= tc.reqs; i++ {
+				resp, err := http.Get(srv.URL + "/")
+				if err != nil {
+					t.Fatalf("req %d: %v", i, err)
+				}
+				_ = resp.Body.Close()
+
+				if tc.wantOpenAt == i {
+					if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("X-Circuit-Open") != "true" {
+						t.Fatalf("req %d: expected circuit open 503, got %d (X-Circuit-Open=%q)", i, resp.StatusCode, resp.Header.Get("X-Circuit-Open"))
+					}
+					continue
+				}
+				if resp.StatusCode != tc.retryStatus {
+					t.Fatalf("req %d: expected %d, got %d (X-Circuit-Open=%q)", i, tc.retryStatus, resp.StatusCode, resp.Header.Get("X-Circuit-Open"))
+				}
+			}
+
+			if tracker.dialErrors() == 0 {
+				t.Fatal("expected at least one retryable dial error during test")
+			}
+		})
+	}
 }
