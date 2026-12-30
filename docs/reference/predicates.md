@@ -1131,3 +1131,26 @@ TLSClientSanURI("spiffe://example.org/ns/prod/sa/frontend")
 TLSClientSanURI("spiffe://example.org/ns/prod/*")
 TLSClientSanURI("spiffe://*.org/ns/prod/*")
 ```
+
+### JA4
+
+Matches requests based on the client's 
+[JA4](https://github.com/FoxIO-LLC/ja4) TLS fingerprint
+computed from the initial `ClientHello` handshake message.
+
+Accepts one or more fingerprint strings and matches if the
+connection's JA4 fingerprint equals any of them.
+
+Example:
+
+```
+//Single Fingerprint:
+JA4("t13d1516h2_8daaf6152771_b186095e22b6")
+
+//Multiple fingerprints:
+JA4("t13d1516h2_8daaf6152771_b186095e22b6", "t13d1517h2_8daaf6152771_b0da82dd1658")
+```
+
+Note: The fingerprint is captured from the TLS `ClientHello` 
+on the connection accepted by Skipper. For plain HTTP connections
+or when TLS cannot be parsed, the predicate does not match.
