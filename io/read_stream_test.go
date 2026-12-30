@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -216,6 +217,42 @@ func (hr *hookReader) Read(p []byte) (int, error) {
 		return n, syscall.EAGAIN
 	}
 	return n, nil
+}
+
+func TestInspectReaderReadError(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input io.Reader
+	}{
+		{"with data", iotest.DataErrReader(iotest.TimeoutReader(strings.NewReader("abc")))},
+		{"after data in batch", io.MultiReader(strings.NewReader("a"), iotest.TimeoutReader(strings.NewReader("bc")))},
+		{"while draining", iotest.TimeoutReader(strings.NewReader("abc"))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := InspectReader(t.Context(), BufferOptions{}, blockMatcher(nil), io.NopCloser(tt.input))
+			defer r.Close()
+			p := make([]byte, 2)
+			n, err := r.Read(p)
+			if n != 2 || err != nil || string(p) != "ab" {
+				t.Fatalf("first read: got %q, %v, want ab, nil", p[:n], err)
+			}
+			got, err := io.ReadAll(r)
+			if string(got) != "c" || err != iotest.ErrTimeout {
+				t.Fatalf("remaining: got %q, %v, want c, %v", got, err, iotest.ErrTimeout)
+			}
+		})
+	}
+}
+
+func TestInspectReaderChainedBlock(t *testing.T) {
+	body := io.NopCloser(strings.NewReader("abcdefghi!"))
+	inner := InspectReader(t.Context(), BufferOptions{ReadBufferSize: 3}, blockMatcher([]toBlockKeys{{Str: []byte("!")}}), body)
+	outer := InspectReader(t.Context(), BufferOptions{ReadBufferSize: 4}, blockMatcher(nil), inner)
+	defer outer.Close()
+	got, err := io.ReadAll(outer)
+	if len(got) != 0 || err != ErrBlocked {
+		t.Fatalf("got %q, %v, want no data and %v", got, err, ErrBlocked)
+	}
 }
 
 func TestMatcherFuncError(t *testing.T) {

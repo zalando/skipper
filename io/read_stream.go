@@ -116,6 +116,10 @@ func (m *matcher) fill(requested int) error {
 			}
 		}
 
+		if err != nil {
+			io.CopyBuffer(m.ready, m.pending, m.readBuffer)
+			return err
+		}
 		readSize *= 2
 	}
 	return nil
@@ -130,7 +134,7 @@ func (m *matcher) Read(p []byte) (int, error) {
 		return 0, m.err
 	}
 
-	if m.ready.Len() < len(p) {
+	if m.err == nil && m.ready.Len() < len(p) {
 		m.matched = false
 		m.err = m.fill(len(p))
 	}
