@@ -97,7 +97,7 @@ type mtlsFilter struct {
 	// instead of re-parsing every pattern on each request.
 	allowedHostnames        map[string]struct{} // lowercased exact match
 	allowedHostnameSuffixes []string            // lowercased DNS domain suffixes for wildcard matches
-	allowedURIs             map[string]struct{} // exact match
+	allowedURIs             map[string]struct{} // scheme/host-lowercased exact match
 	allowedURIGlobs         []string            // glob patterns (pre-validated, path.Match semantics)
 	allowedIPs              *netipx.IPSet
 
@@ -196,6 +196,15 @@ func matchesDNSWildcard(name, suffix string) bool {
 	}
 	label := name[:len(name)-len(suffix)-1]
 	return label != "" && !strings.Contains(label, ".")
+}
+
+// normalizeURISchemeAndHost lowercases scheme and host per RFC 5280 §4.2.1.6
+// while keeping path, query, fragment, and opaque components case-sensitive.
+func normalizeURISchemeAndHost(u *url.URL) string {
+	normalized := *u
+	normalized.Scheme = strings.ToLower(normalized.Scheme)
+	normalized.Host = strings.ToLower(normalized.Host)
+	return normalized.String()
 }
 
 func (ms *mtlsSpec) Name() string {
@@ -312,16 +321,18 @@ func (ms *mtlsSpec) CreateFilter(args []any) (filters.Filter, error) {
 			if !ok {
 				return nil, filters.ErrInvalidFilterParameters
 			}
-			if u, err := url.Parse(s); err != nil || u.Scheme == "" {
+			u, err := url.Parse(s)
+			if err != nil || u.Scheme == "" {
 				return nil, filters.ErrInvalidFilterParameters
 			}
-			if strings.ContainsAny(s, "*") {
-				if _, err := path.Match(s, ""); err != nil {
+			normalized := normalizeURISchemeAndHost(u)
+			if strings.ContainsAny(normalized, "*") {
+				if _, err := path.Match(normalized, ""); err != nil {
 					return nil, filters.ErrInvalidFilterParameters
 				}
-				mf.allowedURIGlobs = append(mf.allowedURIGlobs, s)
+				mf.allowedURIGlobs = append(mf.allowedURIGlobs, normalized)
 			} else {
-				mf.allowedURIs[s] = struct{}{}
+				mf.allowedURIs[normalized] = struct{}{}
 			}
 		}
 	}
@@ -438,18 +449,18 @@ func (mf *mtlsFilter) Request(ctx filters.FilterContext) {
 	case mtlsSanURI:
 		// Check URI SANs against the allowlist (exact or glob match).
 		for _, u := range leafCert.URIs {
-			uStr := u.String()
+			uStr := normalizeURISchemeAndHost(u)
 			if _, ok := mf.allowedURIs[uStr]; ok {
 				allowed = true
 				auditCertData.WriteString("SAN URI: ")
-				auditCertData.WriteString(uStr)
+				auditCertData.WriteString(u.String())
 				break
 			}
 			for _, glob := range mf.allowedURIGlobs {
 				if ok, _ := path.Match(glob, uStr); ok {
 					allowed = true
 					auditCertData.WriteString("SAN URI: ")
-					auditCertData.WriteString(uStr)
+					auditCertData.WriteString(u.String())
 					break
 				}
 			}
