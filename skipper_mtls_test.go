@@ -226,8 +226,8 @@ func TestMTLS_ProxyToBackend(t *testing.T) {
 		require.NoError(t, err)
 		defer rsp.Body.Close()
 
-		assert.True(t, rsp.StatusCode == http.StatusServiceUnavailable,
-			"expected 503, got %d", rsp.StatusCode,
-		)
+		// Go's HTTP transport can receive the backend's TLS "certificate required" alert
+		// while reading the response, which Skipper reports as 500.
+		assert.Contains(t, []int{http.StatusInternalServerError, http.StatusServiceUnavailable}, rsp.StatusCode)
 	})
 }
